@@ -1,0 +1,3 @@
+[
+ {"PID": 4242, "Process": "powershell.exe", "Start VPN": 2031616, "End VPN": 2097151, "Tag": "VadS", "Protection": "PAGE_EXECUTE_READWRITE", "CommitCharge": 16, "PrivateMemory": 1, "File output": "pid.4242.vad.0x1f0000-0x1fffff.dmp", "Notes": "MZ header", "Hexdump": "4d 5a 90 00", "Disasm": "", "__children": []}
+]

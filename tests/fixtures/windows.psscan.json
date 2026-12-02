@@ -1,0 +1,5 @@
+[
+ {"PID": 4, "PPID": 0, "ImageFileName": "System", "Offset(V)": 1000, "Threads": 120, "Handles": null, "SessionId": null, "Wow64": false, "CreateTime": "2026-11-30T08:00:01+00:00", "ExitTime": null, "File output": "Disabled", "__children": []},
+ {"PID": 900, "PPID": 780, "ImageFileName": "lsass.exe", "Offset(V)": 2000, "Threads": 9, "Handles": null, "SessionId": 0, "Wow64": false, "CreateTime": "2026-11-30T08:00:06+00:00", "ExitTime": null, "File output": "Disabled", "__children": []},
+ {"PID": 5555, "PPID": 4242, "ImageFileName": "scvhost.exe", "Offset(V)": 3000, "Threads": 3, "Handles": null, "SessionId": 1, "Wow64": false, "CreateTime": "2026-11-30T09:16:00+00:00", "ExitTime": null, "File output": "Disabled", "__children": []}
+]

@@ -1,0 +1,5 @@
+[
+ {"PID": 4, "Process": "System", "Args": null, "__children": []},
+ {"PID": 3120, "Process": "explorer.exe", "Args": "C:\\Windows\\Explorer.EXE", "__children": []},
+ {"PID": 4242, "Process": "powershell.exe", "Args": "powershell.exe -nop -w hidden -enc SQBFAFgA", "__children": []}
+]
