@@ -8,6 +8,8 @@ from pathlib import Path
 
 from memtriage import __version__
 from memtriage.case import Case
+from memtriage.models import Snapshot
+from memtriage.scoring import default_config_text, load_config, score_snapshot, severity
 from memtriage.volparse import build_snapshot
 from memtriage.volrunner import DEFAULT_PLUGINS, resolve_vol_command, run_plugin
 
@@ -41,6 +43,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         return 2
 
     plugins = _select_plugins(args.plugins)
+    config = _load_config_or_exit(args.config)  # fail on a bad config before the slow part
     vol_cmd = resolve_vol_command(args.vol)
     manifest = case.create(image)
     print(f"memtriage {__version__}: analyzing {image} -> {case.root}")
@@ -59,11 +62,19 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             print(f"FAIL  {result.error}")
 
     print(f"\n{len(plugins) - failures}/{len(plugins)} plugins succeeded.")
-    _parse_case(case)
+    snap = _parse_case(case)
+    _score_case(case, snap, config, args.top)
     return 1 if failures == len(plugins) else 0
 
 
-def _parse_case(case: Case) -> None:
+def _load_config_or_exit(path: str | None) -> dict:
+    try:
+        return load_config(Path(path) if path else None)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"error: scoring config: {exc}") from exc
+
+
+def _parse_case(case: Case) -> Snapshot:
     manifest = case.read_manifest()
     plugin_ok = {p["key"]: p["ok"] for p in manifest.get("plugins", [])}
     snap = build_snapshot(case.root, plugin_ok=plugin_ok)
@@ -80,14 +91,54 @@ def _parse_case(case: Case) -> None:
     print(f"  {len(snap.ghosting):>5} ghosting rows")
     print(f"  {unlinked:>5} unlinked modules of {len(snap.modules)}")
     print(f"  {external:>5} external connections of {len(snap.connections)}")
+    return snap
+
+
+def _score_case(case: Case, snap: Snapshot, config: dict, top: int) -> None:
+    result = score_snapshot(snap, config)
+    case.write_json("findings.json", result.to_dict())
+
+    flagged = [f for f in result.findings if f.score > 0]
+    print(f"\nScored into {case.root / 'findings.json'}: "
+          f"{len(flagged)} of {len(result.findings)} processes flagged.")
+    if result.skipped_rules:
+        print("  Not checked (plugin failed or missing): " + ", ".join(
+            f"{rule} [{'/'.join(missing)}]" for rule, missing in result.skipped_rules.items()))
+    for f in flagged[:top]:
+        print(f"\n  {f.score:>3}  {severity(f.score, config).upper():<8} "
+              f"{f.process.name} (PID {f.process.pid})")
+        for s in f.signals:
+            print(f"        +{s.weight:<3} {s.reason}")
+    if len(flagged) > top:
+        print(f"\n  ... {len(flagged) - top} more in findings.json")
+
+
+def _open_case(path: str) -> Case:
+    case = Case(Path(path))
+    if not case.exists():
+        raise SystemExit(f"error: no case at {case.root} (missing manifest.json)")
+    return case
 
 
 def cmd_parse(args: argparse.Namespace) -> int:
-    case = Case(Path(args.case))
-    if not case.exists():
-        print(f"error: no case at {case.root} (missing manifest.json)", file=sys.stderr)
-        return 2
-    _parse_case(case)
+    _parse_case(_open_case(args.case))
+    return 0
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    case = _open_case(args.case)
+    config = _load_config_or_exit(args.config)
+    if not (case.root / "snapshot.json").exists() or args.reparse:
+        snap = _parse_case(case)
+    else:
+        manifest = case.read_manifest()
+        snap = build_snapshot(case.root, {p["key"]: p["ok"] for p in manifest["plugins"]})
+    _score_case(case, snap, config, args.top)
+    return 0
+
+
+def cmd_default_config(_args: argparse.Namespace) -> int:
+    sys.stdout.write(default_config_text())
     return 0
 
 
@@ -115,11 +166,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vol", help="Volatility 3 executable or vol.py (default: auto-detect)")
     p.add_argument("--timeout", type=float, default=None, help="per-plugin timeout in seconds")
     p.add_argument("--force", action="store_true", help="overwrite an existing case folder")
+    p.add_argument("--config", help="scoring.yaml to merge over the defaults")
+    p.add_argument("--top", type=int, default=10, help="flagged processes to print (default 10)")
     p.set_defaults(func=cmd_analyze)
 
     p = sub.add_parser("parse", help="re-parse a case's saved plugin output (no Volatility run)")
     p.add_argument("case", help="case folder")
     p.set_defaults(func=cmd_parse)
+
+    p = sub.add_parser("score", help="score a case's processes and write findings.json")
+    p.add_argument("case", help="case folder")
+    p.add_argument("--config", help="scoring.yaml to merge over the defaults")
+    p.add_argument("--top", type=int, default=10, help="flagged processes to print (default 10)")
+    p.add_argument("--reparse", action="store_true", help="re-parse raw output first")
+    p.set_defaults(func=cmd_score)
+
+    p = sub.add_parser("default-config", help="print the default scoring.yaml to customize")
+    p.set_defaults(func=cmd_default_config)
 
     p = sub.add_parser("plugins", help="list the Volatility plugins memtriage runs")
     p.set_defaults(func=cmd_plugins)

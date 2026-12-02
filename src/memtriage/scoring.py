@@ -1,0 +1,387 @@
+"""Explainable suspicion scoring.
+
+Each rule looks at one process (plus the rest of the ``Snapshot`` for context) and yields
+``Signal`` objects: a weight and a plain-English reason. Weights and rule settings come
+from ``scoring.yaml`` (bundled defaults, optionally merged with a user file). A process's
+score is the sum of its signal weights, capped at 100.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from datetime import datetime
+from importlib import resources
+from pathlib import Path
+
+import yaml
+
+from memtriage.models import Process, ProcessFinding, Signal, Snapshot
+
+# EPROCESS.ImageFileName holds only the first 14 characters of a process name, so
+# "RuntimeBroker.exe" appears in memory as "RuntimeBroker.". Names are compared on that.
+NAME_LEN = 14
+
+
+def name_key(name: str | None) -> str:
+    return (name or "").strip().lower()[:NAME_LEN]
+
+
+def name_set(names) -> set[str]:
+    return {name_key(n) for n in names or ()}
+
+
+# --- configuration ---------------------------------------------------------------------
+
+def default_config_text() -> str:
+    return resources.files("memtriage").joinpath("data/scoring.yaml").read_text("utf-8")
+
+
+def _merge(base: dict, override: dict) -> dict:
+    out = dict(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _merge(out[key], value)
+        else:
+            out[key] = value  # scalars and lists replace
+    return out
+
+
+def load_config(path: Path | None = None) -> dict:
+    """Bundled defaults, with ``path`` (if given) merged over them."""
+    config = yaml.safe_load(default_config_text())
+    if path is not None:
+        user = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        if not isinstance(user, dict):
+            raise ValueError(f"{path}: expected a YAML mapping at the top level")
+        unknown = set(user.get("rules") or {}) - set(RULES)
+        if unknown:
+            raise ValueError(f"{path}: unknown rule(s): {', '.join(sorted(unknown))}. "
+                             f"Known rules: {', '.join(sorted(RULES))}")
+        config = _merge(config, user)
+    return config
+
+
+def severity(score: int, config: dict) -> str:
+    bands = config.get("severity", {})
+    for label in ("critical", "high", "medium", "low"):
+        if label in bands and score >= int(bands[label]):
+            return label
+    return "none"
+
+
+# --- rule registry ---------------------------------------------------------------------
+
+RuleFn = Callable[[Process, Snapshot, dict], Iterator[tuple[str, dict]]]
+
+
+@dataclass(frozen=True)
+class Rule:
+    id: str
+    fn: RuleFn
+    requires: tuple[str, ...]  # plugin keys this rule needs to have run successfully
+
+
+RULES: dict[str, Rule] = {}
+
+
+def rule(rule_id: str, requires: tuple[str, ...] = ()):
+    """Register a rule. The function yields ``(reason, evidence)`` pairs; the engine
+    attaches the configured weight."""
+    def register(fn: RuleFn) -> RuleFn:
+        RULES[rule_id] = Rule(rule_id, fn, requires)
+        return fn
+    return register
+
+
+def _hex(n: int | None) -> str:
+    return f"{n:#x}" if n is not None else "?"
+
+
+def _time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+# --- injection and tampering -----------------------------------------------------------
+
+@rule("injected_pe", requires=("malfind",))
+def _injected_pe(proc, snap, cfg):
+    hits = [r for r in snap.regions_for(proc.pid) if r.has_pe_header]
+    if hits:
+        where = ", ".join(_hex(r.start) for r in hits[:5])
+        yield ((f"PE (MZ) header in private executable memory at {where}"
+               f"{' and more' if len(hits) > 5 else ''} ({len(hits)} region"
+               f"{'s' if len(hits) != 1 else ''}, not backed by a file)"),
+               {"regions": [{"start": r.start, "end": r.end, "protection": r.protection,
+                             "dump_file": r.dump_file} for r in hits]})
+
+
+@rule("injected_code", requires=("malfind",))
+def _injected_code(proc, snap, cfg):
+    if name_key(proc.name) in name_set(cfg.get("jit_processes")):
+        return
+    hits = [r for r in snap.regions_for(proc.pid) if not r.has_pe_header]
+    if hits:
+        r = hits[0]
+        yield ((f"{len(hits)} private {r.protection or 'executable'} region"
+               f"{'s' if len(hits) != 1 else ''} with no file behind "
+               f"{'them' if len(hits) != 1 else 'it'} (first at {_hex(r.start)}, "
+               f"starts {(r.hexdump or '?')[:23]})"),
+               {"regions": [{"start": h.start, "end": h.end, "protection": h.protection,
+                             "notes": h.notes, "dump_file": h.dump_file} for h in hits]})
+
+
+@rule("hollowed_process", requires=("hollowprocesses",))
+def _hollowed(proc, snap, cfg):
+    notes = snap.hollowing_for(proc.pid)
+    if notes:
+        yield (notes[0].note + (f" (+{len(notes) - 1} more)" if len(notes) > 1 else ""),
+               {"notes": [n.note for n in notes]})
+
+
+@rule("peb_masquerade", requires=("pebmasquerade",))
+def _masquerade(proc, snap, cfg):
+    for m in snap.masquerades:
+        if m.pid != proc.pid or not (m.path_spoofed or m.cmdline_spoofed):
+            continue
+        what = " and ".join(x for x, on in (("image path", m.path_spoofed),
+                                            ("command line", m.cmdline_spoofed)) if on)
+        yield ((f"PEB {what} spoofed: kernel says '{m.audit_name or m.eprocess_name}', "
+               f"PEB claims '{m.peb_path}'"),
+               {"eprocess_name": m.eprocess_name, "audit_name": m.audit_name,
+                "peb_path": m.peb_path})
+
+
+@rule("process_ghosting", requires=("processghosting",))
+def _ghosting(proc, snap, cfg):
+    for g in snap.ghosting:
+        if g.pid != proc.pid:
+            continue
+        why = []
+        if g.delete_pending:
+            why.append("its file is pending deletion")
+        if g.delete_on_close:
+            why.append("its image is marked delete-on-close")
+        if g.file_object == 0:
+            why.append("it has no backing file object")
+        if why:
+            yield ((f"Process image has no stable file on disk: {', '.join(why)}"
+                   f"{f' ({g.path})' if g.path else ''}"),
+                   {"path": g.path, "base": g.base})
+
+
+@rule("unlinked_module", requires=("ldrmodules",))
+def _unlinked(proc, snap, cfg):
+    hits = [m for m in snap.modules_for(proc.pid) if m.unlinked]
+    if hits:
+        names = ", ".join((m.mapped_path or _hex(m.base)).rsplit("\\", 1)[-1] for m in hits[:3])
+        yield ((f"{len(hits)} module{'s' if len(hits) != 1 else ''} hidden from the loader "
+               f"lists: {names}{' ...' if len(hits) > 3 else ''}"),
+               {"modules": [{"base": m.base, "path": m.mapped_path, "in_load": m.in_load,
+                             "in_init": m.in_init, "in_mem": m.in_mem} for m in hits]})
+
+
+@rule("hidden_process", requires=("pslist", "psscan"))
+def _hidden(proc, snap, cfg):
+    if proc.sources == {"psscan"} and not proc.exited:
+        yield (("Found by memory scan (psscan) but missing from the active process list, "
+               "and it has not exited"), {"sources": sorted(proc.sources)})
+
+
+# --- identity --------------------------------------------------------------------------
+
+@rule("wrong_parent", requires=("pslist",))
+def _wrong_parent(proc, snap, cfg):
+    expected = {name_key(k): name_set(v) for k, v in (cfg.get("expected_parents") or {}).items()}
+    allowed = expected.get(name_key(proc.name))
+    parent = snap.processes.get(proc.ppid) if proc.ppid is not None else None
+    if not allowed or parent is None or parent.pid == proc.pid:
+        return
+    p_time, c_time = _time(parent.create_time), _time(proc.create_time)
+    if p_time and c_time and p_time > c_time:
+        return  # parent PID was reused by a newer process; can't judge
+    if name_key(parent.name) not in allowed:
+        yield ((f"{proc.name} was started by {parent.name} (PID {parent.pid}); "
+               f"expected {' or '.join(sorted(expected[name_key(proc.name)]))}"),
+               {"parent_pid": parent.pid, "parent_name": parent.name})
+
+
+@rule("duplicate_singleton", requires=("pslist",))
+def _duplicate(proc, snap, cfg):
+    key = name_key(proc.name)
+    if key not in name_set(cfg.get("processes")) or proc.exited:
+        return
+    twins = [p.pid for p in snap.processes.values()
+             if name_key(p.name) == key and not p.exited and p.pid != proc.pid]
+    if twins:
+        yield ((f"{len(twins) + 1} live copies of {proc.name}, which Windows runs only once "
+               f"(other PID{'s' if len(twins) > 1 else ''}: {', '.join(map(str, twins))})"),
+               {"other_pids": twins})
+
+
+_DEVICE = re.compile(r"^\\device\\harddiskvolume\d+")
+
+
+def normalize_path(path: str) -> str:
+    """Lower-case a Windows path and strip drive / device / SystemRoot prefixes, giving
+    e.g. ``\\windows\\system32\\svchost.exe``."""
+    p = path.strip().strip('"').lower().replace("/", "\\")
+    p = _DEVICE.sub("", p)
+    for prefix in ("\\??\\", "\\\\?\\"):
+        p = p.removeprefix(prefix)
+    if len(p) > 1 and p[1] == ":":
+        p = p[2:]
+    if p.startswith("\\systemroot\\"):
+        p = "\\windows\\" + p[len("\\systemroot\\"):]
+    return p
+
+
+@rule("wrong_path", requires=("pstree",))
+def _wrong_path(proc, snap, cfg):
+    dirs = {name_key(k): v for k, v in (cfg.get("expected_dirs") or {}).items()}
+    key = name_key(proc.name)
+    if key not in dirs:
+        return
+    # Prefer the kernel's audit path: the PEB path can be spoofed by the process itself.
+    raw = proc.audit_path or proc.path
+    if not raw:
+        return
+    folder = normalize_path(raw).rsplit("\\", 1)[0]
+    sub = (dirs[key] or "").strip("\\").lower()
+    allowed = {"\\windows" + (f"\\{sub}" if sub else "")}
+    if sub == "system32":
+        allowed.add("\\windows\\syswow64")
+    if folder not in allowed:
+        yield (f"{proc.name} is running from {raw}, not from C:{min(allowed)}",
+               {"path": raw, "expected": sorted(allowed)})
+
+
+def _distance(a: str, b: str, limit: int) -> int:
+    """Damerau-Levenshtein (optimal string alignment) distance, stopping early past
+    ``limit``. Counts a swap of two adjacent letters (scvhost) as one edit."""
+    if abs(len(a) - len(b)) > limit:
+        return limit + 1
+    prev2: list[int] = []
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            cur[j] = min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb))
+            if i > 1 and j > 1 and ca == b[j - 2] and a[i - 2] == cb:
+                cur[j] = min(cur[j], prev2[j - 2] + 1)
+        if min(cur) > limit:
+            return limit + 1
+        prev2, prev = prev, cur
+    return prev[-1]
+
+
+@rule("name_lookalike")
+def _lookalike(proc, snap, cfg):
+    key = name_key(proc.name)
+    limit = int(cfg.get("max_distance", 2))
+    protected = name_set(cfg.get("protected_names"))
+    if len(key) < 6 or key in protected or key in name_set(cfg.get("known_legitimate")):
+        return
+    for target in sorted(protected):
+        stem = target.removesuffix(".exe")
+        allowed = min(limit, 1) if len(stem) <= 5 else limit
+        d = _distance(key, target, allowed)
+        if 0 < d <= allowed:
+            yield ((f"Name '{proc.name}' is {d} edit{'s' if d != 1 else ''} away from the "
+                   f"Windows process '{target}'"), {"lookalike_of": target, "distance": d})
+            return
+
+
+# --- behavior --------------------------------------------------------------------------
+
+@rule("suspicious_cmdline")
+def _cmdline(proc, snap, cfg):
+    if not proc.cmdline:
+        return
+    matched = [label for label, pattern in (cfg.get("patterns") or {}).items()
+               if re.search(pattern, " " + proc.cmdline, re.IGNORECASE)]
+    if matched:
+        shown = proc.cmdline if len(proc.cmdline) <= 120 else proc.cmdline[:117] + "..."
+        yield (f"Command line shows {', '.join(matched)}: {shown}",
+               {"matched": matched, "cmdline": proc.cmdline})
+
+
+@rule("office_spawned_shell", requires=("pslist",))
+def _office_shell(proc, snap, cfg):
+    if name_key(proc.name) not in name_set(cfg.get("children")):
+        return
+    parent = snap.processes.get(proc.ppid) if proc.ppid is not None else None
+    if parent and name_key(parent.name) in name_set(cfg.get("parents")):
+        p_time, c_time = _time(parent.create_time), _time(proc.create_time)
+        if p_time and c_time and p_time > c_time:
+            return
+        yield (f"{proc.name} was started by {parent.name} (PID {parent.pid})",
+               {"parent_pid": parent.pid, "parent_name": parent.name})
+
+
+@rule("unexpected_network", requires=("netscan",))
+def _network(proc, snap, cfg):
+    if name_key(proc.name) in name_set(cfg.get("expected")):
+        return
+    ext = [c for c in snap.connections_for(proc.pid) if c.is_external]
+    if ext:
+        ends = sorted({f"{c.foreign_addr}:{c.foreign_port}" for c in ext})
+        yield ((f"Connection{'s' if len(ends) != 1 else ''} to outside address"
+               f"{'es' if len(ends) != 1 else ''} {', '.join(ends[:4])}"
+               f"{' ...' if len(ends) > 4 else ''}"),
+               {"connections": [{"proto": c.proto, "local": f"{c.local_addr}:{c.local_port}",
+                                 "remote": f"{c.foreign_addr}:{c.foreign_port}",
+                                 "state": c.state} for c in ext]})
+
+
+# --- engine ----------------------------------------------------------------------------
+
+@dataclass
+class ScoreResult:
+    findings: list[ProcessFinding]
+    skipped_rules: dict[str, list[str]]  # rule id -> plugins that were missing
+    config: dict
+
+    def to_dict(self) -> dict:
+        counts: dict[str, int] = {}
+        items = []
+        for f in self.findings:
+            label = severity(f.score, self.config)
+            counts[label] = counts.get(label, 0) + 1
+            items.append({**f.to_dict(), "severity": label})
+        return {"summary": counts, "skipped_rules": self.skipped_rules, "findings": items}
+
+
+def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
+    config = config or load_config()
+    rule_cfgs = config.get("rules") or {}
+
+    active, skipped = [], {}
+    for rule_id, r in RULES.items():
+        cfg = rule_cfgs.get(rule_id) or {}
+        if not cfg.get("enabled", True):
+            continue
+        missing = [p for p in r.requires if not snap.plugin_ok.get(p, False)]
+        if missing:
+            skipped[rule_id] = missing  # can't tell "clean" from "unchecked": say so
+            continue
+        active.append((r, cfg))
+
+    findings = []
+    for proc in snap.processes.values():
+        finding = ProcessFinding(proc)
+        for r, cfg in active:
+            weight = int(cfg.get("weight", 0))
+            for reason, evidence in r.fn(proc, snap, cfg):
+                finding.signals.append(Signal(r.id, weight, reason, evidence))
+        finding.signals.sort(key=lambda s: -s.weight)
+        findings.append(finding)
+
+    findings.sort(key=lambda f: (-f.score, f.process.pid))
+    return ScoreResult(findings, skipped, config)

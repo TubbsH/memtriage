@@ -79,7 +79,8 @@ def test_parse_command_rebuilds_snapshot(tmp_path, image):
     (case / "snapshot.json").unlink()
     assert main(["parse", str(case)]) == 0
     assert (case / "snapshot.json").exists()
-    assert main(["parse", str(tmp_path / "missing")]) == 2
+    with pytest.raises(SystemExit, match="no case"):
+        main(["parse", str(tmp_path / "missing")])
 
 
 def test_analyze_refuses_to_overwrite(tmp_path, image):

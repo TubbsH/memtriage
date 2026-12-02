@@ -1,0 +1,200 @@
+# memtriage default scoring rules.
+#
+# Every rule adds `weight` points to a process when it fires, together with a
+# plain-English reason. A process's score is the sum of its rule weights, capped at 100.
+#
+# To customize, dump this file with `memtriage default-config > my-scoring.yaml`, edit
+# it, and pass `--config my-scoring.yaml`. Your file only needs the keys you change; it
+# is merged over these defaults. Set `enabled: false` to turn a rule off.
+
+severity:          # score at or above which a process gets each label
+  critical: 70
+  high: 40
+  medium: 20
+  low: 1
+
+rules:
+  # --- Code injection and process tampering ---------------------------------------
+  injected_pe:
+    enabled: true
+    weight: 35
+    description: Private executable memory starting with a PE (MZ) header — a whole
+      program loaded straight into memory without a file on disk.
+
+  injected_code:
+    enabled: true
+    weight: 15
+    description: Private, executable+writable memory without a PE header (shellcode or
+      a stripped payload). Processes with JIT compilers allocate this legitimately.
+    # Processes that routinely use JIT (just-in-time compiled) code; hits in these are
+    # skipped. PE-header hits are never skipped.
+    jit_processes:
+      - chrome.exe
+      - msedge.exe
+      - firefox.exe
+      - brave.exe
+      - opera.exe
+      - msedgewebview2.exe
+      - teams.exe
+      - ms-teams.exe
+      - slack.exe
+      - discord.exe
+      - code.exe
+      - msmpeng.exe
+      - mpdefendercoreservice.exe
+      - searchapp.exe
+      - smartscreen.exe
+
+  hollowed_process:
+    enabled: true
+    weight: 35
+    description: The process's in-memory image does not match the file it was started
+      from (process hollowing).
+
+  peb_masquerade:
+    enabled: true
+    weight: 30
+    description: The process reports a different path or command line in its PEB than
+      the kernel recorded — a process disguising itself.
+
+  process_ghosting:
+    enabled: true
+    weight: 30
+    description: The process's executable file was deleted or marked for deletion while
+      it ran (process ghosting / doppelganging).
+
+  unlinked_module:
+    enabled: true
+    weight: 20
+    description: A DLL mapped into the process is missing from the loader's lists —
+      a common way to hide an injected DLL.
+
+  hidden_process:
+    enabled: true
+    weight: 25
+    description: Found by scanning memory (psscan) but missing from the active process
+      list, while still running — the process was unlinked to hide it.
+
+  # --- Process identity ------------------------------------------------------------
+  wrong_parent:
+    enabled: true
+    weight: 25
+    description: A Windows system process was started by a process that never starts it.
+    # child name -> allowed parent names. Only judged when the parent is still present
+    # and was created before the child (otherwise the PID may have been reused).
+    expected_parents:
+      smss.exe: [system, smss.exe]
+      wininit.exe: [smss.exe]
+      winlogon.exe: [smss.exe]
+      csrss.exe: [smss.exe]
+      services.exe: [wininit.exe]
+      lsass.exe: [wininit.exe]
+      lsaiso.exe: [wininit.exe]
+      svchost.exe: [services.exe, svchost.exe]
+      spoolsv.exe: [services.exe]
+      taskhostw.exe: [svchost.exe]
+      runtimebroker.exe: [svchost.exe]
+      userinit.exe: [winlogon.exe]
+
+  duplicate_singleton:
+    enabled: true
+    weight: 25
+    description: More than one live copy of a process Windows only ever runs once.
+    processes: [lsass.exe, services.exe, wininit.exe, lsaiso.exe]
+
+  wrong_path:
+    enabled: true
+    weight: 25
+    description: A Windows system process running from outside its normal folder.
+    # name -> folder it must live in (relative to the Windows directory)
+    expected_dirs:
+      svchost.exe: system32
+      lsass.exe: system32
+      services.exe: system32
+      csrss.exe: system32
+      smss.exe: system32
+      wininit.exe: system32
+      winlogon.exe: system32
+      spoolsv.exe: system32
+      taskhostw.exe: system32
+      runtimebroker.exe: system32
+      dllhost.exe: system32
+      conhost.exe: system32
+      explorer.exe: ""
+
+  name_lookalike:
+    enabled: true
+    weight: 25
+    description: The process name is one or two letters away from a Windows system
+      process name (e.g. scvhost.exe, lsasss.exe).
+    # Up to this many edits counts as a lookalike. Short names (5 letters or fewer
+    # before .exe, like lsass) only allow 1, or real names would collide.
+    max_distance: 2
+    # Real Windows processes that happen to be close to a protected name.
+    known_legitimate: [lsaiso.exe, sihost.exe, dashost.exe, taskhost.exe, taskhostex.exe,
+                       wlanext.exe, smartscreen.exe, lsm.exe]
+    protected_names: [svchost.exe, lsass.exe, services.exe, csrss.exe, smss.exe,
+                      wininit.exe, winlogon.exe, explorer.exe, spoolsv.exe,
+                      taskhostw.exe, conhost.exe, dllhost.exe, rundll32.exe]
+
+  # --- Behavior --------------------------------------------------------------------
+  suspicious_cmdline:
+    enabled: true
+    weight: 20
+    description: The command line matches a pattern attackers commonly use.
+    # label -> case-insensitive regular expression
+    patterns:
+      encoded PowerShell: '\s-e(nc(odedcommand)?|c)?\s+[a-z0-9+/=]{8,}'
+      hidden window: '\s-w(indowstyle)?\s+hid'
+      execution policy bypass: '-ex(ecutionpolicy)?\s+bypass'
+      in-memory download: 'downloadstring|downloaddata|net\.webclient|invoke-webrequest|\biwr\b'
+      Invoke-Expression: '\biex\b|invoke-expression'
+      base64 decoding: 'frombase64string'
+      certutil download: 'certutil.*-urlcache'
+      regsvr32 remote scriptlet: 'regsvr32.*/i:\s*https?:'
+      mshta remote script: 'mshta(\.exe)?\s+["'']?(https?:|javascript:|vbscript:)'
+      rundll32 script: 'rundll32.*javascript:'
+
+  office_spawned_shell:
+    enabled: true
+    weight: 25
+    description: An Office app, PDF reader or browser started a shell or script host —
+      the usual first step of a malicious document.
+    parents: [winword.exe, excel.exe, powerpnt.exe, outlook.exe, msaccess.exe,
+              mspub.exe, onenote.exe, acrord32.exe, acrobat.exe, chrome.exe,
+              msedge.exe, firefox.exe]
+    children: [cmd.exe, powershell.exe, pwsh.exe, wscript.exe, cscript.exe, mshta.exe,
+               rundll32.exe, regsvr32.exe, certutil.exe, bitsadmin.exe, wmic.exe]
+
+  unexpected_network:
+    enabled: true
+    weight: 15
+    description: The process has a connection to an outside (internet) address but is
+      not a program that normally talks to the internet.
+    # Processes expected to make outside connections; everything else is flagged.
+    expected:
+      - system
+      - svchost.exe
+      - chrome.exe
+      - msedge.exe
+      - firefox.exe
+      - brave.exe
+      - opera.exe
+      - msedgewebview2.exe
+      - onedrive.exe
+      - teams.exe
+      - ms-teams.exe
+      - outlook.exe
+      - slack.exe
+      - discord.exe
+      - zoom.exe
+      - spotify.exe
+      - steam.exe
+      - steamwebhelper.exe
+      - code.exe
+      - msmpeng.exe
+      - mpdefendercoreservice.exe
+      - searchapp.exe
+      - smartscreen.exe
+      - backgroundtaskhost.exe
+      - wmiprvse.exe
