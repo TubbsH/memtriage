@@ -35,7 +35,7 @@ from memtriage.gui.code_panel import CodePanel
 from memtriage.gui.theme import badge_style, mono_font, plain_label, severity_color
 from memtriage.models import Process, ProcessFinding
 from memtriage.pipeline import LoadedCase
-from memtriage.quarantine import dumped_regions, is_quarantined
+from memtriage.quarantine import deleted_files, dumped_regions, is_quarantined
 from memtriage.scoring import hidden_module_kind, severity
 
 
@@ -70,6 +70,7 @@ class ProcessDetail(QWidget):
     restore_requested = Signal(int)
     extract_requested = Signal(int)
     ghidra_requested = Signal(int)
+    delete_requested = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -121,10 +122,16 @@ class ProcessDetail(QWidget):
         self.x_button.clicked.connect(lambda: self.extract_requested.emit(self._pid))
         self.r_button.clicked.connect(lambda: self.restore_requested.emit(self._pid))
         qbar = QHBoxLayout()
+        self.d_button = QPushButton("Delete…")
+        self.d_button.setToolTip(
+            "Permanently delete this process's extracted files (raw or quarantined). Their "
+            "fingerprints and analysis stay in the case.")
+        self.d_button.clicked.connect(lambda: self.delete_requested.emit(self._pid))
         qbar.addWidget(self.q_status, 1)
         qbar.addWidget(self.x_button)
         qbar.addWidget(self.q_button)
         qbar.addWidget(self.r_button)
+        qbar.addWidget(self.d_button)
 
         # "Why" tab: signals + evidence of the selected one
         self.signals = QTreeWidget()
@@ -322,7 +329,8 @@ class ProcessDetail(QWidget):
 
         # Code: imports, strings and Ghidra results of the extracted files
         files = snap.files_for(p.pid)
-        self.code.set_files(files, self.ghidra_available)
+        gone = {e["original"] for e in deleted_files(case.root, p.pid)}
+        self.code.set_files(files, self.ghidra_available, deleted=gone)
         ghidra_done = sum(1 for f in files if f.ghidra and f.ghidra.get("ok"))
         label = f"Code ({len(files)})" if files else "Code"
         self.tabs.setTabText(self.tab_code, label + (" ✓" if ghidra_done else ""))
@@ -342,12 +350,17 @@ class ProcessDetail(QWidget):
             text = f"Quarantined: {quarantined} file{'s' if quarantined != 1 else ''}"
         else:
             text = ""
+        gone = len(deleted_files(case.root, pid))
+        if gone:
+            note = f"{gone} file{'s' if gone != 1 else ''} deleted (fingerprints kept)"
+            text = f"{text}   ·   {note}" if text else note
         has_exe = bool(case.snapshot.executables_for(pid))
         self.x_button.setVisible(not has_exe and pid != 4)  # System has no executable
         self.q_status.setText(text)
         self.q_status.setVisible(bool(text))
         self.q_button.setVisible(raw > 0)
         self.r_button.setVisible(quarantined > 0)
+        self.d_button.setVisible(raw + quarantined > 0)
 
     @staticmethod
     def _file_size(case: LoadedCase, exe) -> int:

@@ -83,10 +83,15 @@ match (and delete) your evidence. It is not encryption, and it is fully reversib
 - It only acts on files in the case folder. It cannot touch the computer the memory
   image came from.
 
-In the app: **Extract executable**, **Quarantine extracted memory…** and **Restore…** on any
-process, the
-**Quarantine** menu (all critical and high, all flagged, restore everything, log), and the
-offer after each analysis.
+When you're done with a case, **Delete** removes extracted files for good, raw or
+quarantined: they are overwritten and deleted (on SSDs that is no guarantee the old bytes
+are unrecoverable). Their SHA-256 fingerprints, sizes and origins stay in the log and their
+analysis stays in the case, so findings, scores and the Code tab still work; only the
+malware bytes are gone. Deleted executables can be extracted again from the image.
+
+In the app: **Extract executable**, **Quarantine extracted memory…**, **Restore…** and
+**Delete…** on any process, the **Quarantine** menu (all critical and high, all flagged,
+restore everything, delete all quarantined files, log), and the offer after each analysis.
 
 ## Command line
 
@@ -99,6 +104,7 @@ memtriage files case/ --ghidra            # analyze extracted files; --ghidra ad
 memtriage quarantine case/                # defang extracted files of high+ processes
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
 memtriage restore case/ --all             # turn quarantined files back into raw files
+memtriage delete case/ --quarantined      # permanently delete (asks; --yes to skip)
 memtriage default-config > my.yaml        # start a custom scoring config
 memtriage plugins                         # list the Volatility plugins it runs
 ```

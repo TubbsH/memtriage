@@ -369,3 +369,29 @@ def test_ghidra_missing_is_explained(opened, monkeypatch):
     monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
     opened.ghidra_pids([4242])
     assert shown and "Ghidra was not found" in shown[0]
+
+
+# --- delete ----------------------------------------------------------------------------
+
+def test_delete_flow(opened, monkeypatch, case_root):
+    from PySide6.QtWidgets import QMessageBox
+    view = opened.view
+    view.select_pid(4242)
+    d = view.detail
+    assert not d.d_button.isHidden()
+
+    # Declining (the default button is Cancel) changes nothing
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: self.defaultButton())
+    d.d_button.click()
+    assert (case_root / "dumps" / "pid.4242.vad.0x1f0000-0x1fffff.dmp").exists()
+
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
+        b for b in self.buttons() if b.text() == "Delete permanently"))
+    d.d_button.click()
+    view.select_pid(4242)
+    assert not (case_root / "dumps" / "pid.4242.vad.0x1f0000-0x1fffff.dmp").exists()
+    assert "1 file deleted (fingerprints kept)" in d.q_status.text()
+    assert d.d_button.isHidden() and d.q_button.isHidden()
+    assert "Region was not dumped" in d.hex_note.text()      # falls back to Volatility's bytes
+    assert "deleted" in d.code.file_box.itemText(0)            # analysis still shown

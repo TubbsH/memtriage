@@ -205,6 +205,74 @@ def restore_process(case_root: Path, snapshot, pid: int) -> list[QuarantineEntry
     return done
 
 
+def _wipe_and_unlink(path: Path) -> None:
+    """Overwrite with zeros, then delete, so ordinary undelete tools can't bring the
+    malware back. (Not a guarantee on SSDs, which remap writes.)"""
+    size = path.stat().st_size
+    with path.open("r+b") as fh:
+        chunk = b"\0" * min(size, 1 << 20) if size else b""
+        written = 0
+        while written < size:
+            n = min(len(chunk), size - written)
+            fh.write(chunk[:n])
+            written += n
+        fh.flush()
+        os.fsync(fh.fileno())
+    path.unlink()
+
+
+def delete_file(case_root: Path, original_rel: str, *, pid: int | None = None,
+                process: str | None = None, start: int | None = None,
+                reason: str | None = None) -> QuarantineEntry:
+    """Permanently delete an extracted file, raw or quarantined. Its fingerprint, size and
+    origin stay in the log (and its analysis in case/analysis/), so the case still shows
+    what was found; only the bytes are gone. Cannot be undone."""
+    raw = _inside(case_root, original_rel, "dumps")
+    qpath = quarantine_path(case_root, original_rel)
+    if qpath.is_file():
+        header, _ = read_header(qpath)
+        digest, size, target = header["sha256"], int(header["size"]), qpath
+        quarantined = qpath.relative_to(case_root).as_posix()
+    elif raw.is_file():
+        data = raw.read_bytes()
+        digest, size, target, quarantined = hashlib.sha256(data).hexdigest(), len(data), raw, ""
+    else:
+        raise QuarantineError(f"{original_rel} is not on disk (already deleted?)")
+    entry = QuarantineEntry(original=Path(original_rel).as_posix(), quarantined=quarantined,
+                            sha256=digest, size=size, pid=pid, process=process, start=start,
+                            reason=reason, quarantined_at=_now())
+    _wipe_and_unlink(target)
+    _log(case_root, "delete", entry)
+    return entry
+
+
+def delete_process(case_root: Path, snapshot, pid: int, reason: str | None = None
+                   ) -> list[QuarantineEntry]:
+    """Permanently delete every extracted file of one process, raw or quarantined."""
+    done = []
+    for rel, start, process in extracted_files(snapshot, pid):
+        if (Path(case_root) / rel).is_file() or is_quarantined(case_root, rel):
+            done.append(delete_file(case_root, rel, pid=pid, process=process, start=start,
+                                    reason=reason))
+    return done
+
+
+def deleted_files(case_root: Path, pid: int | None = None) -> list[dict]:
+    """Files deleted from this case (newest record per file), still absent from disk."""
+    latest: dict[str, dict] = {}
+    for e in read_log(case_root):
+        if e.get("action") == "delete":
+            latest[e["original"]] = e
+    out = []
+    for original, e in latest.items():
+        if pid is not None and e.get("pid") != pid:
+            continue
+        if (Path(case_root) / original).exists() or is_quarantined(case_root, original):
+            continue  # extracted again since
+        out.append(e)
+    return out
+
+
 def dumped_regions(case_root: Path, snapshot, pid: int) -> tuple[int, int]:
     """(extracted files still on disk raw, files quarantined) for a process."""
     raw = quarantined = 0

@@ -115,3 +115,71 @@ def test_cli_analyze_offers_quarantine(tmp_path, capsys):
     main(["analyze", str(img), "-o", str(tmp_path / "c"), "--vol", FAKEVOL])
     out = capsys.readouterr().out
     assert "memtriage quarantine" in out and "--severity high" in out
+
+
+# --- permanent delete ------------------------------------------------------------------
+
+def test_delete_raw_and_quarantined_keeps_fingerprints(tmp_path):
+    from memtriage.quarantine import delete_file, delete_process, deleted_files
+    img = tmp_path / "mem.raw"
+    img.write_bytes(b"\0" * 64)
+    case = tmp_path / "c"
+    run_analysis(img, case, vol=FAKEVOL)                     # extracts 4242's exe + region
+    loaded = load_case(case)
+    before = {f.process.pid: f.score for f in loaded.scores.findings}
+    exe = "dumps/4242.powershell.exe.0x400000.dmp"
+    exe_sha = __import__("hashlib").sha256((case / exe).read_bytes()).hexdigest()
+
+    quarantine_file(case, exe, pid=4242)                     # one quarantined, one raw
+    done = delete_process(case, loaded.snapshot, 4242, reason="test")
+    assert {e.original for e in done} == {exe, DUMP}
+    assert not (case / exe).exists() and not is_quarantined(case, exe)
+    assert not (case / DUMP).exists()
+    gone = {e["original"]: e for e in deleted_files(case, 4242)}
+    assert gone[exe]["sha256"] == exe_sha and gone[exe]["action"] == "delete"
+
+    reloaded = load_case(case)                               # case still reads and scores
+    assert reloaded.snapshot.executables_for(4242) == []
+    assert {f.file for f in reloaded.snapshot.files_for(4242)} >= {exe}  # analysis kept
+    assert {f.process.pid: f.score for f in reloaded.scores.findings} == before
+    with pytest.raises(QuarantineError, match="not on disk"):
+        delete_file(case, exe)
+
+
+def test_delete_overwrites_before_unlinking(case, monkeypatch):
+    from memtriage import quarantine as q
+    seen = {}
+    real_unlink = Path.unlink
+
+    def spy(self, *a, **k):
+        if self.name.startswith("pid.4242"):
+            seen["bytes"] = self.read_bytes()
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", spy)
+    q.delete_file(case, DUMP)
+    assert seen["bytes"] and set(seen["bytes"]) == {0}       # zeroed, then removed
+
+
+def test_reextracting_clears_deleted_status(tmp_path):
+    from memtriage.pipeline import extract_executables
+    from memtriage.quarantine import delete_process, deleted_files
+    img = tmp_path / "mem.raw"
+    img.write_bytes(b"\0" * 64)
+    case = tmp_path / "c"
+    run_analysis(img, case, vol=FAKEVOL)
+    delete_process(case, load_case(case).snapshot, 900)
+    assert deleted_files(case, 900)
+    extract_executables(case, [900])
+    assert deleted_files(case, 900) == []
+
+
+def test_cli_delete_needs_confirmation(case, capsys, monkeypatch):
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    with pytest.raises(SystemExit, match="--yes"):
+        main(["delete", str(case), "--pid", "4242"])
+    assert (case / DUMP).exists()
+    assert main(["delete", str(case), "--pid", "4242", "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert "deleted      PID 4242" in out and "sha256" in out
+    assert not (case / DUMP).exists()

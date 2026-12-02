@@ -16,6 +16,7 @@ from memtriage.pipeline import (
 )
 from memtriage.quarantine import (
     QuarantineError,
+    delete_process,
     dumped_regions,
     list_quarantine,
     quarantine_process,
@@ -211,6 +212,41 @@ def cmd_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_delete(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    if args.quarantined:
+        pids = sorted({e.pid for e in list_quarantine(loaded.root) if e.pid is not None})
+    elif args.pid:
+        pids = args.pid
+    else:
+        raise SystemExit("error: give --pid N (repeatable) or --quarantined")
+    targets = {p: sum(dumped_regions(loaded.root, loaded.snapshot, p)) for p in pids}
+    targets = {p: n for p, n in targets.items() if n}
+    if not targets:
+        print("Nothing to delete.")
+        return 0
+    total = sum(targets.values())
+    print(f"About to permanently delete {total} extracted file(s) of PID(s) "
+          f"{', '.join(map(str, targets))}. This cannot be undone; fingerprints and analysis "
+          f"are kept.")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            raise SystemExit("error: refusing to delete without confirmation; add --yes")
+        if input("Type 'delete' to confirm: ").strip().lower() != "delete":
+            print("Cancelled; nothing was deleted.")
+            return 1
+    done = []
+    for pid in targets:
+        try:
+            done += delete_process(loaded.root, loaded.snapshot, pid, reason="deleted by analyst")
+        except QuarantineError as exc:
+            print(f"error: PID {pid}: {exc}", file=sys.stderr)
+    for e in done:
+        print(f"deleted      PID {e.pid:<6} {e.original}  sha256 {e.sha256}")
+    print(f"{len(done)} file(s) deleted; fingerprints kept in quarantine/log.jsonl.")
+    return 0
+
+
 def cmd_extract(args: argparse.Namespace) -> int:
     loaded = _load_or_exit(args.case)
     pids = _pids_for(loaded, args.pid, args.severity)
@@ -342,6 +378,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pid", type=int, action="append", help="process to restore (repeatable)")
     p.add_argument("--all", action="store_true", help="restore everything")
     p.set_defaults(func=cmd_restore)
+
+    p = sub.add_parser(
+        "delete", help="permanently delete extracted files (raw or quarantined)",
+        description="Overwrite and delete extracted files. Their SHA-256 fingerprints, "
+                    "sizes and origins stay in quarantine/log.jsonl and their analysis stays "
+                    "in the case. Cannot be undone.")
+    p.add_argument("case", help="case folder")
+    p.add_argument("--pid", type=int, action="append", help="process whose files to delete")
+    p.add_argument("--quarantined", action="store_true",
+                   help="delete every quarantined file in the case")
+    p.add_argument("--yes", action="store_true", help="don't ask for confirmation")
+    p.set_defaults(func=cmd_delete)
 
     p = sub.add_parser(
         "extract", help="extract process executables from the image into the case",

@@ -99,14 +99,17 @@ class CodePanel(QWidget):
         layout.addWidget(self.empty)
 
     # --- population ------------------------------------------------------------------
-    def set_files(self, files: list, ghidra_available: bool) -> None:
+    def set_files(self, files: list, ghidra_available: bool,
+                  deleted: set[str] | None = None) -> None:
         self._files = sorted(files, key=lambda f: (f.kind != "executable", f.file))
+        self._deleted = deleted or set()
         self._ghidra_available = ghidra_available
         self.file_box.blockSignals(True)
         self.file_box.clear()
         for f in self._files:
             g = " · Ghidra" if f.ghidra and f.ghidra.get("ok") else ""
-            self.file_box.addItem(f"{f.kind}: {f.file.rsplit('/', 1)[-1]}{g}")
+            gone = " · deleted" if f.file in self._deleted else ""
+            self.file_box.addItem(f"{f.kind}: {f.file.rsplit('/', 1)[-1]}{g}{gone}")
         self.file_box.blockSignals(False)
         has = bool(self._files)
         for w in (self.file_box, self.summary, self.tabs):
@@ -128,8 +131,10 @@ class CodePanel(QWidget):
         g = f.ghidra or {}
         arch = f" {f.arch}" if f.arch else ""
         kind = f"PE{arch}" if f.is_pe else "raw code"
+        gone = (" · file deleted, analysis kept" if f.file in self._deleted else "")
         self.summary.setText(f"{kind} · {f.size:,} bytes · {len(f.imports)} imports · "
-                             f"{len(f.strings):,} strings · SHA-256 {f.sha256}")
+                             f"{len(f.strings):,} strings · SHA-256 {f.sha256}{gone}")
+        self.ghidra_btn.setEnabled(self._ghidra_available and f.file not in self._deleted)
 
         self.ghidra_btn.setText("Re-run Ghidra" if g.get("ok") else "Analyze with Ghidra")
         self.callers.clear()

@@ -41,6 +41,7 @@ from memtriage.gui.theme import mono_font, plain_label
 from memtriage.pipeline import LoadedCase, analyze_files, extract_executables, load_case
 from memtriage.quarantine import (
     QuarantineError,
+    delete_process,
     dumped_regions,
     list_quarantine,
     quarantine_process,
@@ -133,6 +134,7 @@ class MainWindow(QMainWindow):
         self.view.detail.restore_requested.connect(lambda pid: self.restore_pids([pid]))
         self.view.detail.extract_requested.connect(lambda pid: self.extract_pids([pid]))
         self.view.detail.ghidra_requested.connect(lambda pid: self.ghidra_pids([pid]))
+        self.view.detail.delete_requested.connect(lambda pid: self.delete_pids([pid]))
         self.view.detail.ghidra_available = self.ghidra_dir() is not None
         self.stack = QStackedWidget()
         self.stack.addWidget(self.start)
@@ -182,6 +184,8 @@ class MainWindow(QMainWindow):
         self._action(quarantine, "Quarantine all &flagged…",
                      lambda: self.quarantine_pids(self._pids_at_least("low")), needs_case=True)
         self._action(quarantine, "&Restore everything…", self.restore_all, needs_case=True)
+        self._action(quarantine, "&Delete all quarantined files…", self.delete_quarantined,
+                     needs_case=True)
         quarantine.addSeparator()
         self._action(quarantine, "Quarantine &log", self.show_quarantine_log, needs_case=True)
 
@@ -446,6 +450,58 @@ class MainWindow(QMainWindow):
                 "its memory was paged out).")
             return
         self.offer_quarantine(pids)
+
+    def delete_pids(self, pids: list[int]):
+        """Permanently delete the extracted files of ``pids`` after a clear confirmation."""
+        if not self.case:
+            return
+        counts = {}
+        for pid in pids:
+            raw, quarantined = dumped_regions(self.case.root, self.case.snapshot, pid)
+            if raw + quarantined:
+                counts[pid] = raw + quarantined
+        if not counts:
+            QMessageBox.information(self, "Delete", "There are no extracted files to delete "
+                                    "for the selected process(es).")
+            return
+        files = sum(counts.values())
+        names = ", ".join(f"{self.case.snapshot.processes[p].name} ({p})"
+                          for p in list(counts)[:6]) + (" …" if len(counts) > 6 else "")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Delete extracted files permanently?")
+        box.setText(f"Permanently delete {files} extracted file{'s' if files != 1 else ''} "
+                    f"from {names}?\n\nThis cannot be undone.")
+        box.setInformativeText(
+            "The files are overwritten, then deleted. Their SHA-256 fingerprints, sizes "
+            "and origins stay in the quarantine log, and their analysis (imports, strings, "
+            "Ghidra) stays in the case, so the findings remain. On SSDs, overwriting does "
+            "not guarantee the old bytes are unrecoverable.\n\n" + self.QUARANTINE_NOTE)
+        delete = box.addButton("Delete permanently", QMessageBox.ButtonRole.DestructiveRole)
+        cancel = box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(cancel)
+        box.exec()
+        if box.clickedButton() is not delete:
+            return
+        done, errors = 0, []
+        for pid in counts:
+            try:
+                done += len(delete_process(self.case.root, self.case.snapshot, pid,
+                                           reason="deleted by analyst"))
+            except (QuarantineError, OSError) as exc:
+                errors.append(f"PID {pid}: {exc}")
+        self.reload_case()
+        if errors:
+            QMessageBox.warning(self, "Delete", "\n".join(errors))
+        self.statusBar().showMessage(f"Deleted {done} file{'s' if done != 1 else ''}; "
+                                     f"fingerprints kept in the quarantine log.")
+
+    def delete_quarantined(self):
+        pids = sorted({e.pid for e in list_quarantine(self.case.root) if e.pid is not None})
+        if not pids:
+            QMessageBox.information(self, "Delete", "Nothing in this case is quarantined.")
+            return
+        self.delete_pids(pids)
 
     def restore_all(self):
         pids = sorted({e.pid for e in list_quarantine(self.case.root) if e.pid is not None})
