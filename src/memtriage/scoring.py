@@ -55,7 +55,9 @@ def load_config(path: Path | None = None) -> dict:
         user = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
         if not isinstance(user, dict):
             raise ValueError(f"{path}: expected a YAML mapping at the top level")
-        unknown = set(user.get("rules") or {}) - set(RULES)
+        named = set(user.get("rules") or {})
+        named |= set((user.get("sensitive_processes") or {}).get("rules") or ())
+        unknown = named - set(RULES)
         if unknown:
             raise ValueError(f"{path}: unknown rule(s): {', '.join(sorted(unknown))}. "
                              f"Known rules: {', '.join(sorted(RULES))}")
@@ -373,13 +375,27 @@ def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
             continue
         active.append((r, cfg))
 
+    sensitive = config.get("sensitive_processes") or {}
+    sens_names = name_set(sensitive.get("names")) if sensitive.get("enabled", True) else set()
+    sens_rules = set(sensitive.get("rules") or ())
+    multiplier = float(sensitive.get("multiplier", 1))
+
     findings = []
     for proc in snap.processes.values():
         finding = ProcessFinding(proc)
+        is_sensitive = name_key(proc.name) in sens_names
         for r, cfg in active:
             weight = int(cfg.get("weight", 0))
+            boosted = is_sensitive and r.id in sens_rules and multiplier != 1
             for reason, evidence in r.fn(proc, snap, cfg):
-                finding.signals.append(Signal(r.id, weight, reason, evidence))
+                if boosted:
+                    evidence = {**evidence, "base_weight": weight, "multiplier": multiplier}
+                    reason = (f"{reason} [x{multiplier:g}: {proc.name} is a sensitive "
+                              f"process]")
+                    finding.signals.append(Signal(r.id, round(weight * multiplier), reason,
+                                                  evidence))
+                else:
+                    finding.signals.append(Signal(r.id, weight, reason, evidence))
         finding.signals.sort(key=lambda s: -s.weight)
         findings.append(finding)
 

@@ -13,6 +13,17 @@ severity:          # score at or above which a process gets each label
   medium: 20
   low: 1
 
+# Tampering with these processes is far more serious than with an ordinary program:
+# lsass holds credentials, and the rest run the session and security subsystem. When
+# one of the listed rules fires in one of these processes, its weight is multiplied.
+sensitive_processes:
+  enabled: true
+  multiplier: 3
+  names: [lsass.exe, lsaiso.exe, csrss.exe, winlogon.exe, wininit.exe, services.exe,
+          smss.exe]
+  rules: [injected_pe, injected_code, hollowed_process, unlinked_module, peb_masquerade,
+          unexpected_network]
+
 rules:
   # --- Code injection and process tampering ---------------------------------------
   injected_pe:

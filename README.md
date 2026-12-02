@@ -71,6 +71,11 @@ silently treated as clean.
 | `injected_code` | 15 | Private RWX memory without a PE header (JIT processes excluded) |
 | `unexpected_network` | 15 | Outside connection from a process that doesn't normally have one |
 
+**Sensitive processes.** Injection, hollowing, hidden DLLs, masquerading or an outside
+connection in `lsass`, `lsaiso`, `csrss`, `winlogon`, `wininit`, `services` or `smss` counts
+**3x**: shellcode in an ordinary process scores 15, the same in lsass (which holds
+credentials) scores 45. The list, the rules and the multiplier are all in `scoring.yaml`.
+
 ## Install (development)
 
 ```

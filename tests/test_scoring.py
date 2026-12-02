@@ -314,3 +314,41 @@ def test_bad_config_fails_before_running_volatility(tmp_path):
 def test_default_config_command(capsys):
     assert main(["default-config"]) == 0
     assert "injected_pe:" in capsys.readouterr().out
+
+
+# --- sensitive processes ---------------------------------------------------------------
+
+def test_injection_in_lsass_is_multiplied():
+    s = snap(P(1, "lsass.exe"), P(2, "notepad.exe"), regions=[region(1), region(2)])
+    lsass, notepad = signals(s, 1)["injected_code"], signals(s, 2)["injected_code"]
+    assert notepad.weight == 15
+    assert lsass.weight == 45 and lsass.evidence["base_weight"] == 15
+    assert "x3: lsass.exe is a sensitive process" in lsass.reason
+    assert severity(45, load_config()) == "high"
+
+
+def test_multiplier_only_applies_to_listed_rules():
+    # name_lookalike is not in the sensitive rule list, and lsass is protected anyway;
+    # suspicious_cmdline is not listed either, so it keeps its base weight
+    s = snap(P(1, "lsass.exe", cmdline="lsass.exe -enc SQBFAFgAIAAo"))
+    assert signals(s, 1)["suspicious_cmdline"].weight == 20
+
+
+def test_sensitive_processes_configurable(tmp_path):
+    cfg_file = tmp_path / "c.yaml"
+    cfg_file.write_text("sensitive_processes: {enabled: false}\n")
+    s = snap(P(1, "lsass.exe"), regions=[region(1)])
+    assert signals(s, 1, load_config(cfg_file))["injected_code"].weight == 15
+
+    cfg_file.write_text("sensitive_processes: {multiplier: 2, names: [notepad.exe]}\n")
+    s = snap(P(1, "lsass.exe"), P(2, "notepad.exe"), regions=[region(1), region(2)])
+    cfg = load_config(cfg_file)
+    assert signals(s, 1, cfg)["injected_code"].weight == 15
+    assert signals(s, 2, cfg)["injected_code"].weight == 30
+
+
+def test_sensitive_rules_list_is_validated(tmp_path):
+    cfg_file = tmp_path / "c.yaml"
+    cfg_file.write_text("sensitive_processes: {rules: [injected_pee]}\n")
+    with pytest.raises(ValueError, match="injected_pee"):
+        load_config(cfg_file)
