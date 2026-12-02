@@ -294,6 +294,11 @@ def build_processes(raw_dir: Path) -> dict[int, Process]:
     )
 
 
+def _load_file_analyses(case_root: Path) -> list:
+    from memtriage.fileinfo import load_all
+    return load_all(case_root)
+
+
 def build_snapshot(case_root: Path, plugin_ok: dict[str, bool] | None = None) -> Snapshot:
     """Parse every plugin output in ``case_root/raw`` into one ``Snapshot``."""
     raw = Path(case_root) / "raw"
@@ -309,5 +314,6 @@ def build_snapshot(case_root: Path, plugin_ok: dict[str, bool] | None = None) ->
         ghosting=parse_processghosting(load_rows(raw / "processghosting.json")),
         executables=parse_executables(load_rows(raw / "executables.json"),
                                       case_root=Path(case_root)),
+        files=_load_file_analyses(Path(case_root)),
         plugin_ok=plugin_ok,
     )

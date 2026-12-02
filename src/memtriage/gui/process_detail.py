@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from memtriage.dumps import hex_lines, region_bytes
+from memtriage.gui.code_panel import CodePanel
 from memtriage.gui.theme import badge_style, mono_font, plain_label, severity_color
 from memtriage.models import Process, ProcessFinding
 from memtriage.pipeline import LoadedCase
@@ -68,11 +69,13 @@ class ProcessDetail(QWidget):
     quarantine_requested = Signal(int)  # pid
     restore_requested = Signal(int)
     extract_requested = Signal(int)
+    ghidra_requested = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.case: LoadedCase | None = None
         self._pid: int | None = None
+        self.ghidra_available = False  # set by the main window
 
         # header
         self.title = plain_label(wrap=False)
@@ -192,6 +195,9 @@ class ProcessDetail(QWidget):
         self.tab_modules = self.tabs.addTab(self.modules, "Hidden DLLs")
         self.tab_network = self.tabs.addTab(self.network, "Network")
         self.tab_children = self.tabs.addTab(self.children, "Children")
+        self.code = CodePanel()
+        self.code.ghidra_requested.connect(lambda: self.ghidra_requested.emit(self._pid))
+        self.tab_code = self.tabs.addTab(self.code, "Code")
 
         self.empty = plain_label("Select a process to see why it was flagged.")
         self.empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -313,6 +319,13 @@ class ProcessDetail(QWidget):
                 item.setForeground(severity_color(severity(cf.score, case.config)))
             self.children.addItem(item)
         self._set_tab(self.tab_children, "Children", self.children.count())
+
+        # Code: imports, strings and Ghidra results of the extracted files
+        files = snap.files_for(p.pid)
+        self.code.set_files(files, self.ghidra_available)
+        ghidra_done = sum(1 for f in files if f.ghidra and f.ghidra.get("ok"))
+        label = f"Code ({len(files)})" if files else "Code"
+        self.tabs.setTabText(self.tab_code, label + (" ✓" if ghidra_done else ""))
 
         if not self.tabs.isTabEnabled(self.tabs.currentIndex()):
             self.tabs.setCurrentIndex(self.tab_why)

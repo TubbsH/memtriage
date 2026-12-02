@@ -64,6 +64,7 @@ class AnalysisRequest:
     overwrite: bool = False
     config: dict = field(default_factory=dict)
     extract_level: str | None = "high"
+    ghidra_dir: Path | None = None
 
 
 def _browse_row(edit: QLineEdit, button_text: str = "Browse…") -> tuple[QWidget, QPushButton]:
@@ -79,9 +80,10 @@ def _browse_row(edit: QLineEdit, button_text: str = "Browse…") -> tuple[QWidge
 class AnalyzeDialog(QDialog):
     """Pick an image, a case folder and options. ``request()`` returns the result."""
 
-    def __init__(self, parent=None, image: Path | None = None):
+    def __init__(self, parent=None, image: Path | None = None, ghidra_dir: Path | None = None):
         super().__init__(parent)
         self.setWindowTitle("Analyze a memory image")
+        self._ghidra_dir = ghidra_dir
         self.setMinimumWidth(620)
         self._case_edited = False
 
@@ -144,6 +146,15 @@ class AnalyzeDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(plugins_box)
         layout.addWidget(self.extract_check)
+        self.ghidra_check = QCheckBox("Then analyze the extracted files with Ghidra "
+                                      "(decompiles notable code; slower)")
+        if ghidra_dir is None:
+            self.ghidra_check.setEnabled(False)
+            self.ghidra_check.setToolTip("Ghidra was not found: set its folder under "
+                                         "Tools → Ghidra folder.")
+        else:
+            self.ghidra_check.setToolTip(f"Ghidra: {ghidra_dir}")
+        layout.addWidget(self.ghidra_check)
         layout.addWidget(adv)
         layout.addWidget(self.buttons)
 
@@ -220,7 +231,8 @@ class AnalyzeDialog(QDialog):
             vol=self.vol_edit.text().strip() or None,
             timeout_s=minutes * 60 if minutes else None,
             config_path=config_path, overwrite=overwrite, config=config,
-            extract_level="high" if self.extract_check.isChecked() else None)
+            extract_level="high" if self.extract_check.isChecked() else None,
+            ghidra_dir=self._ghidra_dir if self.ghidra_check.isChecked() else None)
         self.accept()
 
     def request(self) -> AnalysisRequest | None:
@@ -232,6 +244,7 @@ class AnalysisWorker(QObject):
     plugin_done = Signal(int, int, object)
     extract_started = Signal(object)        # list of PIDs
     extract_done = Signal(object, object)   # PIDs, PluginResult or None
+    ghidra_progress = Signal(int, int, str)
     finished = Signal(object)   # AnalysisOutcome
     failed = Signal(str)
 
@@ -251,7 +264,9 @@ class AnalysisWorker(QObject):
                 on_plugin_done=lambda i, n, res: self.plugin_done.emit(i, n, res),
                 extract_level=r.extract_level,
                 on_extract_start=lambda pids: self.extract_started.emit(pids),
-                on_extract=lambda pids, res: self.extract_done.emit(pids, res))
+                on_extract=lambda pids, res: self.extract_done.emit(pids, res),
+                ghidra_dir=r.ghidra_dir,
+                on_ghidra_progress=lambda i, n, f: self.ghidra_progress.emit(i, n, f))
         except Exception as exc:  # noqa: BLE001 (report it; the thread must not die silently)
             self.failed.emit(f"{type(exc).__name__}: {exc}")
             return
@@ -331,6 +346,10 @@ class ProgressDialog(QDialog):
             self.list.addItem(f"○  {spec.name}")
         if self._extract:
             self.list.addItem("○  Extract executables of critical/high processes")
+        self._ghidra = request.ghidra_dir is not None
+        if self._ghidra:
+            self.list.addItem("○  Ghidra: analyze extracted files")
+            self.bar.setMaximum(self.bar.maximum() + 1)
         self.elapsed = QLabel()
         self.keep_open = QCheckBox("Keep this window open when finished")
         self.cancel_btn = QPushButton("Cancel")
@@ -359,6 +378,7 @@ class ProgressDialog(QDialog):
         self.worker.plugin_done.connect(self._done)
         self.worker.extract_started.connect(self._extract_started)
         self.worker.extract_done.connect(self._extract_done)
+        self.worker.ghidra_progress.connect(self._ghidra_progress)
         self.worker.finished.connect(self._finished)
         self.worker.failed.connect(self._failed)
         self.thread_.start()
@@ -382,14 +402,21 @@ class ProgressDialog(QDialog):
         self.bar.setValue(i + 1)
 
     def _extract_started(self, pids):
-        item = self.list.item(self.list.count() - 1)
+        item = self.list.item(self.list.count() - (2 if self._ghidra else 1))
         item.setText(f"▶  Extracting executables of {len(pids)} process"
                      f"{'es' if len(pids) != 1 else ''}…")
         self.status.setText("Extracting the executables of critical/high processes…")
         self.list.scrollToItem(item)
 
-    def _extract_done(self, pids, result):
+    def _ghidra_progress(self, i: int, n: int, file: str):
         item = self.list.item(self.list.count() - 1)
+        item.setText(f"▶  Ghidra [{i + 1}/{n}]: {file.rsplit('/', 1)[-1]}")
+        self.status.setText("Ghidra is analyzing the extracted files (this can take a few "
+                            "minutes)…")
+        self.list.scrollToItem(item)
+
+    def _extract_done(self, pids, result):
+        item = self.list.item(self.list.count() - (2 if self._ghidra else 1))
         if result is None:
             item.setText("–  Extract executables: no critical/high processes")
         elif result.ok:
@@ -407,6 +434,19 @@ class ProgressDialog(QDialog):
 
     def _finished(self, outcome: AnalysisOutcome):
         self.outcome = outcome
+        run = outcome.file_analysis.ghidra if outcome.file_analysis else None
+        if self._ghidra:
+            item = self.list.item(self.list.count() - 1)
+            if run is None:
+                item.setText("–  Ghidra: nothing was extracted to analyze")
+            elif run.ok:
+                failed = f", {len(run.failed)} failed" if run.failed else ""
+                item.setText(f"✓  Ghidra analyzed {run.files} file(s) in {run.seconds:.0f}s"
+                             f"{failed}")
+            else:
+                item.setText(f"✗  Ghidra  —  {(run.error or '').splitlines()[0][:120]}")
+                item.setForeground(QColor(SEVERITY_COLORS["critical"]))
+            self.bar.setValue(self.bar.maximum())
         self._stop_thread()
         if outcome.cancelled:
             self.status.setText("Cancelled. Plugins that finished are saved in the case folder.")

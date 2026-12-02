@@ -173,11 +173,15 @@ class Snapshot:
     masquerades: list[Masquerade] = field(default_factory=list)
     ghosting: list[Ghosting] = field(default_factory=list)
     executables: list[ExtractedExecutable] = field(default_factory=list)
+    files: list = field(default_factory=list)  # memtriage.fileinfo.FileAnalysis
     # plugin key -> did it run successfully. Lets scoring tell "clean" from "not checked".
     plugin_ok: dict[str, bool] = field(default_factory=dict)
 
     def regions_for(self, pid: int) -> list[InjectedRegion]:
         return [r for r in self.regions if r.pid == pid]
+
+    def files_for(self, pid: int) -> list:
+        return [f for f in self.files if f.pid == pid]
 
     def executables_for(self, pid: int) -> list[ExtractedExecutable]:
         return [e for e in self.executables if e.pid == pid]
@@ -206,6 +210,11 @@ class Snapshot:
             "masquerades": [asdict(m) for m in self.masquerades],
             "ghosting": [asdict(g) for g in self.ghosting],
             "executables": [asdict(e) for e in self.executables],
+            # facts only; strings and imports stay in case/analysis/ (they can be large)
+            "files": [{"file": f.file, "pid": f.pid, "kind": f.kind, "size": f.size,
+                       "sha256": f.sha256, "is_pe": f.is_pe, "arch": f.arch,
+                       "imports": len(f.imports), "strings": len(f.strings),
+                       "ghidra": bool(f.ghidra)} for f in self.files],
         }
 
 

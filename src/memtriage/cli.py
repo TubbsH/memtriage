@@ -59,7 +59,9 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         outcome = run_analysis(Path(args.image), Path(args.output), plugins, vol=args.vol,
                                config=config, timeout_s=args.timeout, overwrite=args.force,
                                on_plugin_start=started, on_plugin_done=done,
-                               extract_level=None if args.extract == "none" else args.extract)
+                               extract_level=None if args.extract == "none" else args.extract,
+                               ghidra_dir=_ghidra_or_exit(args),
+                               on_ghidra_progress=_ghidra_progress)
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -69,13 +71,17 @@ def cmd_analyze(args: argparse.Namespace) -> int:
 
     n = len(outcome.results)
     print(f"\n{n - outcome.failures}/{n} plugins succeeded.")
+    if outcome.file_analysis is not None:
+        print(f"Analyzed {outcome.file_analysis.files} extracted file(s) (imports, strings).")
+        _print_ghidra(outcome.file_analysis.ghidra)
     _print_parse_summary(outcome.loaded)
     _print_scores(outcome.loaded, args.top)
     loaded = outcome.loaded
     if outcome.extraction is not None:
         ex = outcome.extraction
         got = [e for e in loaded.snapshot.executables]
-        print(f"\nExtracted {len(got)} executable(s) of critical/high processes"
+        level = "critical" if args.extract == "critical" else f"{args.extract}-or-worse"
+        print(f"\nExtracted {len(got)} executable(s) of {level} processes"
               + ("" if ex.ok else f" (failed: {ex.error})") + ".")
     raw_by_pid = {p: dumped_regions(loaded.root, loaded.snapshot, p)[0]
                   for p in loaded.snapshot.processes}
@@ -225,6 +231,46 @@ def cmd_extract(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ghidra_or_exit(args) -> Path | None:
+    if not getattr(args, "ghidra", False):
+        return None
+    from memtriage.ghidra import find_ghidra, pyghidra_installed
+    found = find_ghidra(args.ghidra_dir)
+    if found is None:
+        raise SystemExit("error: Ghidra not found. Install Ghidra 12+ and pass --ghidra-dir "
+                         "or set GHIDRA_INSTALL_DIR.")
+    if not pyghidra_installed():
+        raise SystemExit("error: PyGhidra is not installed (pip install pyghidra, or install "
+                         "it from Ghidra's Ghidra/Features/PyGhidra/pypkg/dist folder).")
+    return found
+
+
+def _ghidra_progress(i, n, f):
+    print(f"  Ghidra [{i + 1}/{n}] {f}", flush=True)
+
+
+def _print_ghidra(run) -> None:
+    if run is None:
+        return
+    if run.ok:
+        failed = f", {len(run.failed)} failed" if run.failed else ""
+        print(f"Ghidra analyzed {run.files} file(s) in {run.seconds:.0f}s{failed}.")
+    else:
+        print(f"Ghidra did not finish: {run.error}", file=sys.stderr)
+
+
+def cmd_files(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    ghidra_dir = _ghidra_or_exit(args)
+    from memtriage.pipeline import analyze_files
+    result = analyze_files(loaded.root, args.pid, ghidra_dir=ghidra_dir,
+                           config=loaded.config, on_ghidra_progress=_ghidra_progress)
+    print(f"Analyzed {result.files} extracted file(s) (imports and strings).")
+    _print_ghidra(result.ghidra)
+    _print_scores(load_case(loaded.root, loaded.config), args.top)
+    return 0
+
+
 def cmd_default_config(_args: argparse.Namespace) -> int:
     sys.stdout.write(default_config_text())
     return 0
@@ -259,6 +305,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="overwrite an existing case folder")
     p.add_argument("--config", help="scoring.yaml to merge over the defaults")
     p.add_argument("--top", type=int, default=10, help="flagged processes to print (default 10)")
+    p.add_argument("--ghidra", action="store_true",
+                   help="also analyze the extracted files with Ghidra (slower)")
+    p.add_argument("--ghidra-dir", help="Ghidra install folder (default: auto-detect)")
     p.add_argument("--extract", choices=["critical", "high", "medium", "low", "none"],
                    default="high",
                    help="after scoring, extract the executables of processes at this severity "
@@ -306,6 +355,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vol", help="Volatility 3 executable or vol.py (default: as analyzed)")
     p.add_argument("--timeout", type=float, default=None, help="timeout in seconds")
     p.set_defaults(func=cmd_extract)
+
+    p = sub.add_parser(
+        "files", help="analyze extracted files (imports, strings; optionally Ghidra)",
+        description="Read the imports and strings of every extracted file (executables "
+                    "and injected regions) and re-score. With --ghidra, also run Ghidra: "
+                    "functions, which functions call notable APIs, and decompiled C.")
+    p.add_argument("case", help="case folder")
+    p.add_argument("--pid", type=int, action="append", help="only this process (repeatable)")
+    p.add_argument("--ghidra", action="store_true", help="also run Ghidra (slower)")
+    p.add_argument("--ghidra-dir", help="Ghidra install folder (default: auto-detect)")
+    p.add_argument("--top", type=int, default=10, help="flagged processes to print")
+    p.set_defaults(func=cmd_files)
 
     p = sub.add_parser("default-config", help="print the default scoring.yaml to customize")
     p.set_defaults(func=cmd_default_config)

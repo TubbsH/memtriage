@@ -13,14 +13,13 @@ every process by a suspicion score where each point comes with a plain-English r
 ## How it works
 
 ```
-memory image ──► Volatility 3 plugins ──► case/raw/*.json
-                         │
-                         └─► dumped regions ──► Ghidra (optional) ──► case/ghidra/*.json
-                                                        │
-                    scoring engine (scoring.yaml) ◄─────┘
-                         │
-                         ▼
-              case/findings.json ──► desktop app / CLI
+memory image
+ └─► Volatility 3 plugins ──────────► processes, injected regions, DLLs, network ──┐
+      └─► extract executables of critical/high processes                          │
+           └─► imports + strings of every extracted file ────────────────────────┤
+           └─► Ghidra (optional) ─► API callers, decompiled C (app: Code tab)     ▼
+                                       scoring engine (scoring.yaml) ─► ranked findings
+                                                                        ─► app / CLI
 ```
 
 ## Download (Windows)
@@ -96,6 +95,7 @@ memtriage analyze image.raw -o case/      # run plugins, parse and score into a 
 memtriage score case/ --config my.yaml    # re-score with your own weights (no Volatility run)
 memtriage parse case/                     # re-parse saved plugin output
 memtriage extract case/ --pid 4242       # extract more process executables from the image
+memtriage files case/ --ghidra            # analyze extracted files; --ghidra adds Ghidra
 memtriage quarantine case/                # defang extracted files of high+ processes
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
 memtriage restore case/ --all             # turn quarantined files back into raw files
@@ -142,11 +142,49 @@ silently treated as clean.
 | `suspicious_cmdline` | 20 | Encoded PowerShell, download cradles, LOLBin abuse, ... |
 | `injected_code` | 15 | Private RWX memory without a PE header (JIT processes excluded) |
 | `unexpected_network` | 15 | Outside connection from a process that doesn't normally have one |
+| `user_writable_path` | 20 | Runs from Desktop, Downloads, AppData, Temp, Public or ProgramData |
+| `double_extension` | 20 | File name like `invoice.pdf.exe` or `x.bin (1).exe` |
+| `suspicious_port` | 25 | Listens on or connects to Tor or Metasploit default ports |
+| `file_capabilities` | 10-25 each | Extracted code imports (or names, for run-time loading) APIs that inject code, encrypt files, steal credentials, log keys, install services or download files |
+| `file_iocs` | 10-20 each | Extracted code contains a Bitcoin address (checksum-verified), a `.onion` address, shadow-copy deletion, ransom-note text, ... |
 
 **Sensitive processes.** Injection, hollowing, hidden DLLs, masquerading or an outside
 connection in `lsass`, `lsaiso`, `csrss`, `winlogon`, `wininit`, `services` or `smss` counts
 **3x**: shellcode in an ordinary process scores 15, the same in lsass (which holds
 credentials) scores 45. The list, the rules and the multiplier are all in `scoring.yaml`.
+
+## Ghidra stage (optional)
+
+Every extracted file (process executables and injected regions) gets a quick static
+pass without Ghidra: its imports and strings, which feed `file_capabilities` and
+`file_iocs`. With [Ghidra](https://github.com/NationalSecurityAgency/ghidra) 12+
+installed, memtriage also runs it headless (through PyGhidra) on those files and shows,
+in the app's **Code** tab:
+
+- which functions call each notable API (`CreateServiceA ← FUN_00401ce8`), and
+- the **decompiled C** of those functions, plus the file's imports and filterable strings.
+
+```
+memtriage analyze image.raw -o case/ --ghidra      # or in the app: the Analyze dialog option
+memtriage files case/ --ghidra --pid 3812           # or: Code tab → Analyze with Ghidra
+```
+
+Ghidra is found from `--ghidra-dir`, `GHIDRA_INSTALL_DIR`, the app's Tools → Ghidra folder,
+or a `ghidra_*` folder in the usual places. It runs in its own process (its JVM starts
+once per process and can crash on malformed input), loads each file straight from bytes
+(quarantined files are decoded in memory only), and deletes its temporary project
+afterwards, so no raw copy of the malware is left behind. Executables use Ghidra's PE
+loader; injected regions are loaded as raw x86/x64 code at their real address. Without
+Ghidra, everything else still works and the Code tab shows imports and strings.
+
+On the WannaCry image, the stage analyzes all 10 extracted files in under two minutes. In
+the dropper it maps `CreateServiceA` to `FUN_00401ce8`, which decompiles to WannaCry's
+persistence: open the Service Control Manager, create a service named
+`tkwnjpfsktmsg478` that runs `cmd.exe /c ...`, and start it. Its strings carry the three
+Bitcoin addresses (checksum-verified) and the shadow-copy deletion command, which take
+both `@WanaDecryptor@` processes to 100 and the dropper to 95.
+
+![The Code tab: WannaCry's service-installation function, found through its CreateServiceA call and decompiled by Ghidra](docs/ghidra.png)
 
 ## Tested on real images
 
@@ -224,7 +262,7 @@ windowed app ran Volatility through the bundled runner with no console window.
 - [x] Windows desktop app (PySide6)
 - [x] Opt-in quarantine and executable extraction
 - [x] Standalone Windows build (PyInstaller) and release workflow
-- [ ] Optional Ghidra (PyGhidra) stage for extracted files
+- [x] Optional Ghidra (PyGhidra) stage for extracted files
 
 ## License
 

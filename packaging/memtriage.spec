@@ -25,6 +25,22 @@ ALIASES = ("volatility3.plugins.", "volatility3.symbols.")
 hiddenimports = [m for m in collect_submodules("volatility3") if not m.startswith(ALIASES)]
 hiddenimports += collect_submodules("memtriage")
 
+# Optional Ghidra stage: bundle PyGhidra and JPype (the Python <-> Java bridge) when they
+# are installed in the build environment. Ghidra itself is installed separately.
+try:
+    hiddenimports += collect_submodules("pyghidra") + collect_submodules("jpype")
+    hiddenimports += ["_jpype"]
+    datas += collect_data_files("pyghidra") + collect_data_files("jpype")
+    datas += copy_metadata("pyghidra") + copy_metadata("jpype1")
+    # JPype's Java half lives beside the package (site-packages/org.jpype.jar) and is
+    # looked up one folder above jpype/, i.e. the bundle root.
+    import jpype as _jpype
+    _jar = Path(_jpype.__file__).parent.parent / "org.jpype.jar"
+    if _jar.exists():
+        datas += [(str(_jar), ".")]
+except Exception:  # noqa: BLE001 (build without the Ghidra stage)
+    print("PyGhidra not installed: building without the Ghidra stage")
+
 a = Analysis(
     [str(ROOT / "packaging" / "entry.py")],
     pathex=[str(ROOT / "src")],

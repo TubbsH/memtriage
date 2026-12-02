@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
 
 from memtriage import __version__
 from memtriage.case import Case
+from memtriage.ghidra import find_ghidra, is_ghidra_dir
 from memtriage.gui.analysis import (
     IMAGE_FILTER,
     AnalyzeDialog,
@@ -37,7 +38,7 @@ from memtriage.gui.analysis import (
 )
 from memtriage.gui.case_view import CaseView
 from memtriage.gui.theme import mono_font, plain_label
-from memtriage.pipeline import LoadedCase, extract_executables, load_case
+from memtriage.pipeline import LoadedCase, analyze_files, extract_executables, load_case
 from memtriage.quarantine import (
     QuarantineError,
     dumped_regions,
@@ -131,6 +132,8 @@ class MainWindow(QMainWindow):
         self.view.detail.quarantine_requested.connect(lambda pid: self.quarantine_pids([pid]))
         self.view.detail.restore_requested.connect(lambda pid: self.restore_pids([pid]))
         self.view.detail.extract_requested.connect(lambda pid: self.extract_pids([pid]))
+        self.view.detail.ghidra_requested.connect(lambda pid: self.ghidra_pids([pid]))
+        self.view.detail.ghidra_available = self.ghidra_dir() is not None
         self.stack = QStackedWidget()
         self.stack.addWidget(self.start)
         self.stack.addWidget(self.view)
@@ -181,6 +184,11 @@ class MainWindow(QMainWindow):
         self._action(quarantine, "&Restore everything…", self.restore_all, needs_case=True)
         quarantine.addSeparator()
         self._action(quarantine, "Quarantine &log", self.show_quarantine_log, needs_case=True)
+
+        tools = self.menuBar().addMenu("&Tools")
+        self._action(tools, "Analyze critical and high processes with &Ghidra…",
+                     lambda: self.ghidra_pids(self._pids_at_least("high")), needs_case=True)
+        self._action(tools, "Ghidra &folder…", self.choose_ghidra_dir)
 
         view = self.menuBar().addMenu("&View")
         self._action(view, "&Find…", self.view.focus_search, "Ctrl+F", needs_case=True)
@@ -265,7 +273,7 @@ class MainWindow(QMainWindow):
         self.case_info.setText(f"{loaded.root}   ·   {flagged} flagged   ·   {config}")
 
     def analyze_image(self, image: Path | None = None):
-        dialog = AnalyzeDialog(self, image=image)
+        dialog = AnalyzeDialog(self, image=image, ghidra_dir=self.ghidra_dir())
         if dialog.exec() != AnalyzeDialog.DialogCode.Accepted or dialog.request() is None:
             return
         request = dialog.request()
@@ -411,12 +419,18 @@ class MainWindow(QMainWindow):
         quarantine for what was extracted."""
         if not self.case or not pids:
             return
-        root = self.case.root
+        root, config = self.case.root, self.case.config
+
+        def work(cancel):
+            res = extract_executables(root, pids, cancel=cancel)
+            if res.ok and not cancel.is_set():
+                analyze_files(root, pids, config=config)  # imports and strings (fast)
+            return res
+
         result = run_with_progress(
             self, "Extracting executable…",
             f"Extracting the executable of {len(pids)} process"
-            f"{'es' if len(pids) != 1 else ''} from the memory image…",
-            lambda cancel: extract_executables(root, pids, cancel=cancel))
+            f"{'es' if len(pids) != 1 else ''} from the memory image…", work)
         if result is None:
             return  # cancelled or crashed (already reported)
         self.reload_case()
@@ -454,6 +468,60 @@ class MainWindow(QMainWindow):
         lay.addWidget(plain_label(str(self.case.root / "quarantine" / "log.jsonl")))
         lay.addWidget(text)
         dialog.exec()
+
+    # --- Ghidra ------------------------------------------------------------------------
+    def ghidra_dir(self) -> Path | None:
+        return find_ghidra(self.settings.value("ghidra_dir") or None)
+
+    def choose_ghidra_dir(self):
+        current = self.ghidra_dir()
+        path = QFileDialog.getExistingDirectory(
+            self, "Ghidra install folder (contains ghidraRun.bat)",
+            str(current) if current else "")
+        if not path:
+            return
+        if not is_ghidra_dir(path):
+            QMessageBox.warning(self, "Ghidra folder",
+                                f"{path}\ndoesn't look like a Ghidra install (no "
+                                f"support\\launch.properties).")
+            return
+        self.settings.setValue("ghidra_dir", path)
+        self.view.detail.ghidra_available = True
+        self.statusBar().showMessage(f"Using Ghidra at {path}")
+        if self.case:
+            self.reload_case()
+
+    def ghidra_pids(self, pids: list[int]):
+        """Run Ghidra on the extracted files of ``pids`` in the background."""
+        if not self.case or not pids:
+            return
+        ghidra = self.ghidra_dir()
+        if ghidra is None:
+            QMessageBox.information(self, "Ghidra", "Ghidra was not found. Install Ghidra 12 "
+                                    "or newer and choose its folder under Tools → Ghidra "
+                                    "folder.")
+            return
+        if not any(self.case.snapshot.files_for(p) for p in pids):
+            QMessageBox.information(self, "Ghidra", "There are no extracted files to analyze "
+                                    "for these processes yet. Extract their executables "
+                                    "first.")
+            return
+        root, config = self.case.root, self.case.config
+        outcome = run_with_progress(
+            self, "Ghidra", "Ghidra is analyzing the extracted files. This can take a minute "
+            "or more per program…",
+            lambda cancel: analyze_files(root, pids, ghidra_dir=ghidra, config=config,
+                                         cancel=cancel))
+        self.reload_case()
+        run = outcome.ghidra if outcome else None
+        if run is None:
+            return
+        if not run.ok:
+            QMessageBox.warning(self, "Ghidra", run.error or "Ghidra did not finish.")
+        else:
+            failed = f" ({len(run.failed)} failed)" if run.failed else ""
+            self.statusBar().showMessage(f"Ghidra analyzed {run.files} file(s) in "
+                                         f"{run.seconds:.0f}s{failed}. See the Code tab.")
 
     def close_case(self):
         self.case = None

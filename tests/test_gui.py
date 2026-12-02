@@ -331,3 +331,41 @@ def test_self_test_mode(tmp_path, case_root):
     assert data["opened"] and data["extract"]["ok"]
     assert data["top_title"] == "scvhost.exe   PID 5555"
     assert data["icon_sizes"] >= 4
+
+
+# --- Code tab and Ghidra (fake worker, no JVM) -----------------------------------------
+
+def test_code_tab_with_ghidra(opened, monkeypatch, tmp_path):
+    import sys as _sys
+    fake = str(Path(__file__).parent / "fakeghidra.py")
+    monkeypatch.setattr("memtriage.ghidra.worker_command",
+                        lambda job: [_sys.executable, fake, str(job)])
+    monkeypatch.setattr(type(opened), "ghidra_dir", lambda self: tmp_path)
+    opened.view.detail.ghidra_available = True
+
+    opened.view.select_pid(4242)
+    code = opened.view.detail.code
+    # analysis always reads imports and strings of what it extracted; Ghidra is extra
+    assert code.empty.isHidden() and code.file_box.count() == 1
+    assert code.ghidra_note.text() == "Not analyzed with Ghidra yet."
+    assert code.ghidra_btn.isEnabled()
+
+    opened.ghidra_pids([4242])                        # Ghidra (fake), in the background
+    opened.view.select_pid(4242)
+
+    d = opened.view.detail
+    assert d.tabs.tabText(d.tab_code).startswith("Code (1)") and "✓" in d.tabs.tabText(d.tab_code)
+    assert code.file_box.count() == 1 and "Ghidra" in code.file_box.itemText(0)
+    assert "3 functions" in code.ghidra_note.text()
+    assert code.callers.topLevelItem(0).text(0) == "createservicea"
+    assert "CreateServiceA" in code.c_code.toPlainText()
+    assert code.c_code.isReadOnly()
+
+
+def test_ghidra_missing_is_explained(opened, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    shown = []
+    monkeypatch.setattr(type(opened), "ghidra_dir", lambda self: None)
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
+    opened.ghidra_pids([4242])
+    assert shown and "Ghidra was not found" in shown[0]

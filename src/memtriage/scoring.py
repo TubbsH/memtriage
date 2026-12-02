@@ -456,6 +456,82 @@ def _suspicious_port(proc, snap, cfg):
                                  "state": c.state, "label": label} for _, label, c in hits]})
 
 
+# --- extracted files (memtriage.fileinfo, optional Ghidra) ------------------------------
+
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_B58_CANDIDATE = re.compile(r"[13][1-9A-HJ-NP-Za-km-z]{25,34}")
+
+
+def is_bitcoin_address(text: str) -> bool:
+    """A legacy (P2PKH/P2SH) Bitcoin address with a valid Base58Check checksum."""
+    import hashlib
+    if not _B58_CANDIDATE.fullmatch(text):
+        return False
+    n = 0
+    for ch in text:
+        n = n * 58 + _B58.index(ch)
+    raw = n.to_bytes(25, "big") if n.bit_length() <= 200 else b""
+    if len(raw) != 25 or raw[0] not in (0x00, 0x05):
+        return False
+    check = hashlib.sha256(hashlib.sha256(raw[:21]).digest()).digest()[:4]
+    return check == raw[21:]
+
+
+def _file_label(fa) -> str:
+    return f"{fa.kind} {fa.file.rsplit('/', 1)[-1]}"
+
+
+@rule("file_capabilities", requires=("fileanalysis",))
+def _file_capabilities(proc, snap, cfg):
+    files = snap.files_for(proc.pid)
+    if not files:
+        return
+    for label, group in (cfg.get("groups") or {}).items():
+        wanted = {a.lower() for a in group.get("apis") or ()}
+        found, where = set(), []
+        for fa in files:
+            # Imported, or named in the file's strings (resolved at run time).
+            names = fa.api_names | {s.lower() for s in fa.strings if s.lower() in wanted}
+            hit = names & wanted
+            if hit:
+                found |= hit
+                where.append(_file_label(fa))
+        if len(found) >= int(group.get("min", 1)):
+            shown = ", ".join(sorted(found)[:5])
+            yield ((f"Extracted code can {label}: {shown}"
+                    f"{' ...' if len(found) > 5 else ''} (in {', '.join(where[:2])})"),
+                   {"capability": label, "apis": sorted(found), "files": where,
+                    "weight_override": int(group.get("weight", 0))})
+
+
+@rule("file_iocs", requires=("fileanalysis",))
+def _file_iocs(proc, snap, cfg):
+    files = snap.files_for(proc.pid)
+    if not files:
+        return
+    for label, spec in (cfg.get("patterns") or {}).items():
+        regex = re.compile(spec["regex"], re.IGNORECASE) if spec.get("regex") else None
+        matches, where = [], []
+        for fa in files:
+            hits = []
+            for s in fa.strings:
+                if spec.get("check") == "bitcoin":
+                    hits += [m.group() for m in _B58_CANDIDATE.finditer(s)
+                             if is_bitcoin_address(m.group())]
+                elif regex and regex.search(s):
+                    hits.append(s)
+            if hits:
+                matches += hits
+                where.append(_file_label(fa))
+        if matches:
+            unique = list(dict.fromkeys(m.strip() for m in matches))
+            shown = "; ".join(u[:70] for u in unique[:3])
+            yield ((f"Extracted code contains {label}: {shown}"
+                    f"{' ...' if len(unique) > 3 else ''}"),
+                   {"indicator": label, "matches": unique[:50], "files": where,
+                    "weight_override": int(spec.get("weight", 0))})
+
+
 # --- engine ----------------------------------------------------------------------------
 
 @dataclass
@@ -502,14 +578,18 @@ def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
             weight = int(cfg.get("weight", 0))
             boosted = is_sensitive and r.id in sens_rules and multiplier != 1
             for reason, evidence in r.fn(proc, snap, cfg):
+                w = weight
+                if "weight_override" in evidence:  # rules with per-group weights
+                    evidence = dict(evidence)
+                    w = int(evidence.pop("weight_override"))
                 if boosted:
-                    evidence = {**evidence, "base_weight": weight, "multiplier": multiplier}
+                    evidence = {**evidence, "base_weight": w, "multiplier": multiplier}
                     reason = (f"{reason} [x{multiplier:g}: {proc.name} is a sensitive "
                               f"process]")
-                    finding.signals.append(Signal(r.id, round(weight * multiplier), reason,
+                    finding.signals.append(Signal(r.id, round(w * multiplier), reason,
                                                   evidence))
                 else:
-                    finding.signals.append(Signal(r.id, weight, reason, evidence))
+                    finding.signals.append(Signal(r.id, w, reason, evidence))
         finding.signals.sort(key=lambda s: -s.weight)
         findings.append(finding)
 

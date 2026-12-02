@@ -200,6 +200,69 @@ rules:
       program look like a harmless file.
     pattern: '\.(pdf|docx?|xlsx?|pptx?|txt|rtf|csv|jpe?g|png|gif|bmp|mp3|mp4|avi|zip|rar|7z|bin|dat|iso)\s*(\(\d+\))?\s*\.(exe|scr|com|pif|bat|cmd|vbs|js|jse|wsf|hta|cpl|msi)$'
 
+  # --- Extracted files (imports and strings; Ghidra optional) ----------------------
+  # These read the executables and memory regions memtriage extracted. Each matched group
+  # or indicator is its own signal with its own weight.
+  file_capabilities:
+    enabled: true
+    description: The extracted code imports, or names in its strings (APIs resolved at
+      run time), a set of Windows functions that together give a dangerous capability.
+    groups:
+      inject code into other processes:
+        weight: 25
+        min: 2
+        apis: [VirtualAllocEx, WriteProcessMemory, CreateRemoteThread,
+               NtUnmapViewOfSection, ZwUnmapViewOfSection, SetThreadContext,
+               QueueUserAPC, NtCreateThreadEx, RtlCreateUserThread, NtWriteVirtualMemory]
+      encrypt files (Windows crypto API):
+        weight: 15
+        min: 2
+        apis: [CryptEncrypt, CryptGenKey, CryptImportKey, CryptExportKey, CryptDeriveKey,
+               CryptAcquireContextA, CryptAcquireContextW, BCryptEncrypt,
+               BCryptGenerateSymmetricKey, BCryptImportKeyPair]
+      steal credentials:
+        weight: 20
+        min: 1
+        apis: [MiniDumpWriteDump, LsaRetrievePrivateData, SamIConnect, CredEnumerateA,
+               CredEnumerateW, LsaEnumerateLogonSessions]
+      log keystrokes:
+        weight: 15
+        min: 2
+        apis: [SetWindowsHookExA, SetWindowsHookExW, GetAsyncKeyState, GetKeyboardState,
+               RegisterRawInputDevices]
+      install a service:
+        weight: 10
+        min: 1
+        apis: [CreateServiceA, CreateServiceW]
+      download files:
+        weight: 15
+        min: 1
+        apis: [URLDownloadToFileA, URLDownloadToFileW]
+
+  file_iocs:
+    enabled: true
+    description: The extracted code contains text typical of ransomware or attack
+      tooling.
+    patterns:
+      a Bitcoin address:
+        weight: 20
+        check: bitcoin          # Base58Check-validated, not just a pattern
+      a Tor .onion address:
+        weight: 20
+        regex: '\b([a-z2-7]{16}|[a-z2-7]{56})\.onion\b'
+      shadow copy / backup deletion:
+        weight: 20
+        regex: 'vssadmin(\.exe)?\s+delete\s+shadows|shadowcopy\s+delete|wbadmin(\.exe)?\s+delete\s+(catalog|systemstatebackup)'
+      boot recovery disabled:
+        weight: 15
+        regex: 'bcdedit.*(recoveryenabled\s+no|bootstatuspolicy\s+ignoreallfailures)'
+      ransom note text:
+        weight: 20
+        regex: 'your (important )?files (are|have been) encrypted|worth of bitcoin|pay\b.{0,40}\bbitcoin|decrypt(ion)? (key|tool|software)'
+      permissions opened to Everyone:
+        weight: 10
+        regex: 'icacls\s+\S+\s+/grant\s+everyone:f'
+
   # --- Behavior --------------------------------------------------------------------
   suspicious_cmdline:
     enabled: true

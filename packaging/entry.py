@@ -5,7 +5,9 @@ One script, two executables sharing one runtime folder:
 - ``memtriage.exe``      the desktop app (no console window)
 - ``memtriage-cli.exe``  the command line; with ``--volatility`` as its first argument it
                          runs the bundled Volatility 3 instead, which is how both
-                         executables run plugins without a separate Python install.
+                         executables run plugins without a separate Python install, and
+                         with ``--ghidra-worker`` it runs the Ghidra stage (Ghidra itself
+                         is installed separately).
 """
 
 import multiprocessing
@@ -21,6 +23,10 @@ def main() -> int:
         sys.argv[0] = "vol"
         from volatility3.cli import main as vol_main
         return vol_main() or 0
+
+    if len(sys.argv) > 1 and sys.argv[1] == "--ghidra-worker":
+        from memtriage.ghidra_worker import main as ghidra_main
+        return ghidra_main(sys.argv[2:])
 
     if Path(sys.executable).stem.lower().endswith("-cli"):
         from memtriage.cli import main as cli_main

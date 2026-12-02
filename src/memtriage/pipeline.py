@@ -94,11 +94,18 @@ class LoadedCase:
 
 
 @dataclass
+class FileAnalysisResult:
+    files: int = 0
+    ghidra: object | None = None  # memtriage.ghidra.GhidraRun when Ghidra ran
+
+
+@dataclass
 class AnalysisOutcome:
     results: list[PluginResult] = field(default_factory=list)
     cancelled: bool = False
     loaded: LoadedCase | None = None
     extraction: PluginResult | None = None
+    file_analysis: FileAnalysisResult | None = None
 
     @property
     def failures(self) -> int:
@@ -113,11 +120,45 @@ def load_case(root: Path, config: dict | None = None) -> LoadedCase:
     config = config or load_config()
     manifest = case.read_manifest()
     plugin_ok = {p["key"]: p["ok"] for p in manifest.get("plugins", [])}
+    if manifest.get("file_analysis"):
+        plugin_ok["fileanalysis"] = bool(manifest["file_analysis"].get("ok"))
     snap = build_snapshot(case.root, plugin_ok=plugin_ok)
     case.write_json("snapshot.json", snap.to_dict())
     scores = score_snapshot(snap, config)
     case.write_json("findings.json", scores.to_dict())
     return LoadedCase(case, manifest, snap, scores, config)
+
+
+def analyze_files(case_root: Path, pids: Sequence[int] | None = None,
+                  ghidra_dir: Path | None = None, config: dict | None = None,
+                  cancel: threading.Event | None = None,
+                  on_ghidra_progress: Callable[[int, int, str], None] | None = None
+                  ) -> FileAnalysisResult:
+    """Analyze extracted files (imports, strings) and, with ``ghidra_dir``, run Ghidra on
+    them. Records the run in the manifest so the file rules know they were checked."""
+    from memtriage.fileinfo import analyze_case_files
+
+    case = Case(Path(case_root))
+    config = config or load_config()
+    snapshot = build_snapshot(case.root, plugin_ok={})
+    done = analyze_case_files(case.root, snapshot, pids)
+    result = FileAnalysisResult(files=len(done))
+    entry = {"ok": True, "files": len(done), "pids": list(pids) if pids is not None else None}
+    if ghidra_dir is not None and done and not (cancel is not None and cancel.is_set()):
+        from memtriage.ghidra import notable_apis, run_ghidra
+        snapshot = build_snapshot(case.root, plugin_ok={})  # now with the analyses
+        run = run_ghidra(case.root, snapshot, list(pids) if pids is not None else None,
+                         Path(ghidra_dir), notable_apis(config), cancel=cancel,
+                         on_progress=on_ghidra_progress)
+        result.ghidra = run
+        entry["ghidra"] = {"ok": run.ok, "files": run.files, "failed": run.failed,
+                           "error": run.error, "seconds": run.seconds,
+                           "ghidra_dir": str(ghidra_dir)}
+    manifest = case.read_manifest()
+    manifest["file_analysis"] = entry
+    manifest.setdefault("file_analysis_history", []).append(entry)
+    case.write_manifest(manifest)
+    return result
 
 
 def run_analysis(
@@ -134,6 +175,8 @@ def run_analysis(
     extract_level: str | None = "high",
     on_extract: Callable[[list[int], PluginResult | None], None] | None = None,
     on_extract_start: Callable[[list[int]], None] | None = None,
+    ghidra_dir: Path | None = None,
+    on_ghidra_progress: Callable[[int, int, str], None] | None = None,
 ) -> AnalysisOutcome:
     """Run every plugin over ``image`` into ``case_root``, then parse and score.
 
@@ -187,4 +230,10 @@ def run_analysis(
                 outcome.loaded = load_case(case.root, config)
             if on_extract:
                 on_extract(pids, result)
+        if not (cancel is not None and cancel.is_set()):
+            # Static facts for every extracted file (fast); Ghidra only when asked.
+            outcome.file_analysis = analyze_files(
+                case.root, None, ghidra_dir=ghidra_dir, config=config, cancel=cancel,
+                on_ghidra_progress=on_ghidra_progress)
+            outcome.loaded = load_case(case.root, config)
     return outcome
