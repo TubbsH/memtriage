@@ -30,7 +30,7 @@ def image(tmp_path):
 
 @pytest.fixture
 def case_root(tmp_path, image):
-    run_analysis(image, tmp_path / "case", vol=FAKEVOL)
+    run_analysis(image, tmp_path / "case", vol=FAKEVOL, extract_level=None)
     return tmp_path / "case"
 
 
@@ -210,10 +210,12 @@ def test_progress_dialog_runs_analysis(qtbot, image, tmp_path):
     qtbot.addWidget(dialog)
     qtbot.waitUntil(lambda: dialog.outcome is not None, timeout=60000)
     assert dialog.outcome.loaded is not None
-    assert dialog.bar.value() == len(DEFAULT_PLUGINS)
+    assert dialog.bar.value() == len(DEFAULT_PLUGINS) + 1  # plugins + extraction step
     texts = [dialog.list.item(i).text() for i in range(dialog.list.count())]
     assert texts[1].startswith("✓  windows.pslist") and "6 rows" in texts[1]
-    assert texts[-1].startswith("✗  windows.malware.processghosting")
+    assert texts[-2].startswith("✗  windows.malware.processghosting")
+    # 5555 is hidden from the active list, so only 4242 and 900 can be dumped
+    assert texts[-1].startswith("✓  Extracted executables (2 of 3 processes reachable)")
 
 
 def test_progress_dialog_cancel(qtbot, image, tmp_path):
@@ -249,7 +251,7 @@ def test_quarantine_button_flow(opened, monkeypatch):
     d.q_button.click()
     view.select_pid(4242)
     assert d.q_button.isHidden() and not d.r_button.isHidden()
-    assert d.q_status.text() == "Quarantined: 1 region"
+    assert d.q_status.text() == "Quarantined: 1 file"
     assert "[quarantined]" in d.regions.item(0).text()
     assert "decoded in memory only" in d.hex_note.text()
     assert "4d 5a 90 00" in d.hex.toPlainText()  # still viewable
@@ -275,7 +277,7 @@ def test_offer_after_analysis(opened, monkeypatch, case_root):
     monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
         b for b in self.buttons() if b.text() == "Keep as is"))
     opened.offer_quarantine()
-    assert asked and "1 critical/high process left 1 extracted memory region" in asked[0]
+    assert asked and "1 critical/high process left 1 extracted file" in asked[0]
     assert (case_root / "dumps" / "pid.4242.vad.0x1f0000-0x1fffff.dmp").is_file()  # kept
 
     monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
@@ -285,3 +287,33 @@ def test_offer_after_analysis(opened, monkeypatch, case_root):
     asked.clear()
     opened.offer_quarantine()  # nothing raw left: no prompt
     assert asked == []
+
+
+# --- executable extraction -------------------------------------------------------------
+
+def test_extract_button_flow(opened, monkeypatch, case_root):
+    from PySide6.QtWidgets import QMessageBox
+    view = opened.view
+    view.select_pid(4242)
+    d = view.detail
+    assert not d.x_button.isHidden()  # fixture case was analyzed without extraction
+    offered = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: offered.append(self.text()) or 0)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
+        b for b in self.buttons() if b.text() == "Keep as is"))
+    d.x_button.click()
+
+    view.select_pid(4242)
+    assert d.x_button.isHidden()
+    assert offered and "1 process left 2 extracted files" in offered[0]
+    first = d.regions.item(0).text()
+    assert "process executable" in first and first.startswith("0x400000")
+    d.regions.setCurrentRow(0)
+    assert "First" in d.hex_note.text() and "4242.powershell.exe.0x400000.dmp" in d.hex_note.text()
+    assert d.tabs.tabText(d.tab_memory) == "Memory (2)"
+    assert (case_root / "dumps" / "4242.powershell.exe.0x400000.dmp").is_file()  # kept
+
+
+def test_system_has_no_extract_button(opened):
+    opened.view.select_pid(4)
+    assert opened.view.detail.x_button.isHidden()

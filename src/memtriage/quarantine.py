@@ -1,8 +1,8 @@
 """Quarantine for the malware memory memtriage extracts.
 
 memtriage only reads and reports; quarantining is always the analyst's choice. It acts on
-the region files Volatility dumped into ``case/dumps/`` (the malicious bytes now sitting
-on the analyst's disk), never on the machine the memory image came from.
+the files memtriage extracted into ``case/dumps/`` (process executables and injected
+memory regions: malicious bytes now sitting on the analyst's disk), never on the machine the memory image came from.
 
 A quarantined file is *defanged*, not encrypted: the bytes are XORed with a random key
 stored in the file's header. That is enough to make them impossible to run by accident
@@ -175,34 +175,42 @@ def read_log(case_root: Path) -> list[dict]:
 
 # --- acting on findings ----------------------------------------------------------------
 
+def extracted_files(snapshot, pid: int) -> list[tuple[str, int | None, str]]:
+    """Every file memtriage extracted for a process: its executable (if extracted) and
+    its injected regions, as (path relative to the case, address, process name)."""
+    files = [(e.dump_file, e.base, e.process) for e in snapshot.executables_for(pid)
+             if e.dump_file]
+    files += [(r.dump_file, r.start, r.process) for r in snapshot.regions_for(pid)
+              if r.dump_file]
+    return files
+
+
 def quarantine_process(case_root: Path, snapshot, pid: int, reason: str | None = None
                        ) -> list[QuarantineEntry]:
-    """Quarantine every dumped region of one process that is still on disk."""
+    """Quarantine every extracted file of one process that is still on disk raw."""
     done = []
-    for r in snapshot.regions_for(pid):
-        if r.dump_file and (Path(case_root) / r.dump_file).is_file():
-            done.append(quarantine_file(case_root, r.dump_file, pid=pid, process=r.process,
-                                        start=r.start, reason=reason))
+    for rel, start, process in extracted_files(snapshot, pid):
+        if (Path(case_root) / rel).is_file():
+            done.append(quarantine_file(case_root, rel, pid=pid, process=process,
+                                        start=start, reason=reason))
     return done
 
 
 def restore_process(case_root: Path, snapshot, pid: int) -> list[QuarantineEntry]:
     done = []
-    for r in snapshot.regions_for(pid):
-        if is_quarantined(case_root, r.dump_file):
-            q = quarantine_path(case_root, r.dump_file).relative_to(case_root).as_posix()
+    for rel, _, _ in extracted_files(snapshot, pid):
+        if is_quarantined(case_root, rel):
+            q = quarantine_path(case_root, rel).relative_to(case_root).as_posix()
             done.append(restore_file(case_root, q))
     return done
 
 
 def dumped_regions(case_root: Path, snapshot, pid: int) -> tuple[int, int]:
-    """(regions still on disk as raw files, regions quarantined) for a process."""
+    """(extracted files still on disk raw, files quarantined) for a process."""
     raw = quarantined = 0
-    for r in snapshot.regions_for(pid):
-        if not r.dump_file:
-            continue
-        if is_quarantined(case_root, r.dump_file):
+    for rel, _, _ in extracted_files(snapshot, pid):
+        if is_quarantined(case_root, rel):
             quarantined += 1
-        elif (Path(case_root) / r.dump_file).is_file():
+        elif (Path(case_root) / rel).is_file():
             raw += 1
     return raw, quarantined

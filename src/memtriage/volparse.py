@@ -8,11 +8,13 @@ damaged image should not hide everything else.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from memtriage.models import (
     Connection,
+    ExtractedExecutable,
     Ghosting,
     HollowingNote,
     InjectedRegion,
@@ -140,20 +142,47 @@ def parse_processes(pslist: Iterable[dict], psscan: Iterable[dict] = (),
 
 # --- evidence plugins ------------------------------------------------------------------
 
+def dump_path(case_root: Path | None, file_output) -> str | None:
+    """``dumps/<name>`` for a file a plugin says it wrote, if it is still there (raw or
+    quarantined). ``case_root`` None skips the existence check."""
+    name = _str(file_output)
+    if not name:
+        return None
+    rel = f"dumps/{Path(name).name}"
+    if case_root is None or (case_root / rel).exists():
+        return rel
+    if (case_root / "quarantine" / f"{Path(name).name}.mtq").exists():
+        return rel
+    return None
+
+
+_EXE_BASE = re.compile(r"\.(0x[0-9a-fA-F]+)\.dmp$")
+
+
+def parse_executables(rows: Iterable[dict], case_root: Path | None = None
+                      ) -> list[ExtractedExecutable]:
+    """``windows.pslist --dump`` rows: one extracted executable per process."""
+    out, seen = [], set()
+    for row in rows:
+        pid = _int(row.get("PID"))
+        rel = dump_path(case_root, row.get("File output"))
+        if pid is None or rel is None or (pid, rel) in seen:
+            continue
+        seen.add((pid, rel))
+        m = _EXE_BASE.search(rel)
+        out.append(ExtractedExecutable(pid=pid, process=_str(row.get("ImageFileName")) or "",
+                                       base=int(m.group(1), 16) if m else None,
+                                       dump_file=rel))
+    return out
+
+
 def parse_malfind(rows: Iterable[dict], case_root: Path | None = None) -> list[InjectedRegion]:
     regions = []
     for row in rows:
         pid, start, end = _int(row.get("PID")), _int(row.get("Start VPN")), _int(row.get("End VPN"))
         if pid is None or start is None or end is None:
             continue
-        dump = _str(row.get("File output"))
-        dump_rel = None
-        if dump:
-            candidate = f"dumps/{Path(dump).name}"
-            quarantined = case_root is not None and (
-                case_root / "quarantine" / f"{Path(dump).name}.mtq").exists()
-            if case_root is None or (case_root / candidate).exists() or quarantined:
-                dump_rel = candidate
+        dump_rel = dump_path(case_root, row.get("File output"))
         hexdump = _str(row.get("Hexdump"))
         regions.append(InjectedRegion(
             pid=pid,
@@ -278,5 +307,7 @@ def build_snapshot(case_root: Path, plugin_ok: dict[str, bool] | None = None) ->
         hollowing=parse_hollowprocesses(load_rows(raw / "hollowprocesses.json")),
         masquerades=parse_pebmasquerade(load_rows(raw / "pebmasquerade.json")),
         ghosting=parse_processghosting(load_rows(raw / "processghosting.json")),
+        executables=parse_executables(load_rows(raw / "executables.json"),
+                                      case_root=Path(case_root)),
         plugin_ok=plugin_ok,
     )

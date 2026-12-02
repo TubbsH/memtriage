@@ -67,6 +67,7 @@ class ProcessDetail(QWidget):
     navigate = Signal(int)  # user clicked another process (parent / child)
     quarantine_requested = Signal(int)  # pid
     restore_requested = Signal(int)
+    extract_requested = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -102,15 +103,23 @@ class ProcessDetail(QWidget):
         self.q_status = plain_label(selectable=False)
         self.q_button = QPushButton("Quarantine extracted memory…")
         self.q_button.setToolTip(
-            "Defang the memory regions memtriage extracted from this process (in the case "
+            "Defang the files memtriage extracted from this process (its executable and "
+            "injected memory, in the case "
             "folder) so they can't run and antivirus won't delete them. Reversible.\n"
             "This does not touch the machine the memory image came from.")
         self.q_button.clicked.connect(lambda: self.quarantine_requested.emit(self._pid))
         self.r_button = QPushButton("Restore…")
-        self.r_button.setToolTip("Turn the quarantined regions back into the original files.")
+        self.r_button.setToolTip("Turn the quarantined files back into the originals.")
+        self.x_button = QPushButton("Extract executable")
+        self.x_button.setToolTip(
+            "Extract this process's executable from the memory image into the case folder, "
+            "to analyze it or keep it as evidence. It may be working malware: you will be "
+            "offered quarantine afterwards.")
+        self.x_button.clicked.connect(lambda: self.extract_requested.emit(self._pid))
         self.r_button.clicked.connect(lambda: self.restore_requested.emit(self._pid))
         qbar = QHBoxLayout()
         qbar.addWidget(self.q_status, 1)
+        qbar.addWidget(self.x_button)
         qbar.addWidget(self.q_button)
         qbar.addWidget(self.r_button)
 
@@ -257,7 +266,10 @@ class ProcessDetail(QWidget):
                 self.facts[key].setCursorPosition(0)  # show the start, not the tail
 
         # Memory
-        self._regions_data = [r.__dict__ for r in snap.regions_for(p.pid)]
+        exes = [{"start": e.base or 0, "end": (e.base or 0) + self._file_size(case, e) - 1,
+                 "protection": "process executable", "notes": None, "hexdump": None,
+                 "dump_file": e.dump_file} for e in snap.executables_for(p.pid)]
+        self._regions_data = exes + [r.__dict__ for r in snap.regions_for(p.pid)]
         self.regions.clear()
         for r in self._regions_data:
             size_kib = (r["end"] - r["start"] + 1) / 1024
@@ -308,19 +320,33 @@ class ProcessDetail(QWidget):
     def _update_quarantine(self, case: LoadedCase, pid: int):
         raw, quarantined = dumped_regions(case.root, case.snapshot, pid)
         if raw and quarantined:
-            text = (f"{raw} extracted region{'s' if raw != 1 else ''} on disk, "
+            text = (f"{raw} extracted file{'s' if raw != 1 else ''} on disk, "
                     f"{quarantined} quarantined")
         elif raw:
-            text = (f"{raw} extracted memory region{'s' if raw != 1 else ''} on disk "
+            text = (f"{raw} extracted file{'s' if raw != 1 else ''} on disk "
                     f"(raw, not quarantined)")
         elif quarantined:
-            text = f"Quarantined: {quarantined} region{'s' if quarantined != 1 else ''}"
+            text = f"Quarantined: {quarantined} file{'s' if quarantined != 1 else ''}"
         else:
             text = ""
+        has_exe = bool(case.snapshot.executables_for(pid))
+        self.x_button.setVisible(not has_exe and pid != 4)  # System has no executable
         self.q_status.setText(text)
         self.q_status.setVisible(bool(text))
         self.q_button.setVisible(raw > 0)
         self.r_button.setVisible(quarantined > 0)
+
+    @staticmethod
+    def _file_size(case: LoadedCase, exe) -> int:
+        from memtriage.quarantine import quarantine_path, read_header
+        raw = case.root / exe.dump_file
+        if raw.is_file():
+            return raw.stat().st_size
+        q = quarantine_path(case.root, exe.dump_file)
+        try:
+            return int(read_header(q)[0]["size"])
+        except (OSError, ValueError, KeyError):
+            return 1
 
     def _set_tab(self, index: int, label: str, count: int):
         self.tabs.setTabText(index, f"{label} ({count})" if count else label)
@@ -354,7 +380,7 @@ class ProcessDetail(QWidget):
         r = self._regions_data[row]
         data, source = region_bytes(self.case.root, r["dump_file"], r["hexdump"])
         if not data:
-            self.hex.setPlainText("No bytes available for this region.")
+            self.hex.setPlainText("No bytes available for this item.")
             self.hex_note.setText("")
             return
         self.hex.setPlainText("\n".join(hex_lines(data, r["start"])))

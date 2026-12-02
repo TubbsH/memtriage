@@ -6,6 +6,8 @@ Callers get progress through plain callbacks and can stop a run with a
 
 from __future__ import annotations
 
+import json
+import tempfile
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -13,7 +15,7 @@ from pathlib import Path
 
 from memtriage.case import Case
 from memtriage.models import Snapshot
-from memtriage.scoring import ScoreResult, load_config, score_snapshot
+from memtriage.scoring import ScoreResult, load_config, score_snapshot, severity
 from memtriage.volparse import build_snapshot
 from memtriage.volrunner import (
     DEFAULT_PLUGINS,
@@ -26,6 +28,50 @@ from memtriage.volrunner import (
 
 class CaseExistsError(Exception):
     pass
+
+
+SEVERITY_LEVELS = ["low", "medium", "high", "critical"]
+EXTRACT_SPEC_NAME = "windows.pslist"
+
+
+def pids_at_least(loaded: LoadedCase, level: str) -> list[int]:
+    """Processes whose severity is ``level`` or worse, highest score first."""
+    keep = set(SEVERITY_LEVELS[SEVERITY_LEVELS.index(level):])
+    return [f.process.pid for f in loaded.scores.findings
+            if severity(f.score, loaded.config) in keep]
+
+
+def extract_executables(case_root: Path, pids: Sequence[int], vol: str | None = None,
+                        image: Path | None = None, timeout_s: float | None = None,
+                        cancel: threading.Event | None = None) -> PluginResult:
+    """Extract the executables of ``pids`` from the image into ``case/dumps/``.
+
+    Runs ``windows.pslist --pid ... --dump`` once and merges its rows into
+    ``raw/executables.json`` (earlier extractions are kept), so the files are tracked
+    like malfind's regions and can be quarantined. Writes working malware to disk:
+    callers offer quarantine afterwards."""
+    case = Case(Path(case_root))
+    manifest = case.read_manifest()
+    image = Path(image or manifest["image"]["path"])
+    if vol is None:
+        vol = manifest.get("vol")
+    spec = PluginSpec(EXTRACT_SPEC_NAME, "executables",
+                      args=("--pid", *[str(p) for p in pids], "--dump"), dumps=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        result = run_plugin(spec, image, Path(tmp), case.dump_dir, case.log_dir,
+                            resolve_vol_command(vol), timeout_s=timeout_s, cancel=cancel)
+        if result.ok:
+            new_rows = json.loads((Path(tmp) / "executables.json").read_text("utf-8"))
+            target = case.raw_dir / "executables.json"
+            old_rows = json.loads(target.read_text("utf-8")) if target.exists() else []
+            fresh = {row.get("PID") for row in new_rows}
+            merged = [r for r in old_rows if r.get("PID") not in fresh] + new_rows
+            target.write_text(json.dumps(merged, indent=1), encoding="utf-8")
+            result.output = "raw/executables.json"
+    manifest = case.read_manifest()
+    manifest.setdefault("extractions", []).append({**result.to_dict(), "pids": list(pids)})
+    case.write_manifest(manifest)
+    return result
 
 
 @dataclass
@@ -52,6 +98,7 @@ class AnalysisOutcome:
     results: list[PluginResult] = field(default_factory=list)
     cancelled: bool = False
     loaded: LoadedCase | None = None
+    extraction: PluginResult | None = None
 
     @property
     def failures(self) -> int:
@@ -84,9 +131,15 @@ def run_analysis(
     cancel: threading.Event | None = None,
     on_plugin_start: Callable[[int, int, PluginSpec], None] | None = None,
     on_plugin_done: Callable[[int, int, PluginResult], None] | None = None,
+    extract_level: str | None = "high",
+    on_extract: Callable[[list[int], PluginResult | None], None] | None = None,
+    on_extract_start: Callable[[list[int]], None] | None = None,
 ) -> AnalysisOutcome:
     """Run every plugin over ``image`` into ``case_root``, then parse and score.
 
+    Then, unless ``extract_level`` is None, extract the executables of processes at that
+    severity or worse (``on_extract`` is called with the PIDs and the result, or with
+    None when there was nothing to extract).
     A cancelled run keeps what finished so far in the manifest but is not scored.
     """
     image = Path(image)
@@ -99,6 +152,8 @@ def run_analysis(
 
     vol_cmd = resolve_vol_command(vol)
     manifest = case.create(image)
+    manifest["vol"] = vol  # so the app can extract more later with the same Volatility
+    case.write_manifest(manifest)
     outcome = AnalysisOutcome()
     total = len(plugins)
     for i, spec in enumerate(plugins):
@@ -120,4 +175,16 @@ def run_analysis(
 
     if not outcome.cancelled:
         outcome.loaded = load_case(case.root, config)
+        if extract_level and not (cancel is not None and cancel.is_set()):
+            pids = pids_at_least(outcome.loaded, extract_level)
+            result = None
+            if pids:
+                if on_extract_start:
+                    on_extract_start(pids)
+                result = extract_executables(case.root, pids, vol=vol, image=image,
+                                             timeout_s=timeout_s, cancel=cancel)
+                outcome.extraction = result
+                outcome.loaded = load_case(case.root, config)
+            if on_extract:
+                on_extract(pids, result)
     return outcome

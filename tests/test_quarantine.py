@@ -31,7 +31,7 @@ PAYLOAD = b"MZ\x90\x00" + b"MEMTRIAGE-TEST-MARKER" + bytes(range(256)) * 4
 def case(tmp_path):
     img = tmp_path / "mem.raw"
     img.write_bytes(b"\0" * 64)
-    run_analysis(img, tmp_path / "case", vol=FAKEVOL)
+    run_analysis(img, tmp_path / "case", vol=FAKEVOL, extract_level=None)
     return tmp_path / "case"
 
 
@@ -99,7 +99,7 @@ def test_cli_quarantine_list_and_restore(case, capsys):
     out = capsys.readouterr().out
     assert "quarantined  PID 4242" in out and "not the computer" in out
     assert main(["quarantine", str(case), "--list"]) == 0
-    assert "1 quarantined region(s)" in capsys.readouterr().out
+    assert "1 quarantined file(s)" in capsys.readouterr().out
     with pytest.raises(SystemExit, match="--pid N"):
         main(["restore", str(case)])
     assert main(["restore", str(case), "--all"]) == 0

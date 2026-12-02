@@ -46,23 +46,31 @@ and command line, so nothing from the image is ever interpreted as markup.
 ## Quarantine: read, report, then you decide
 
 memtriage never deletes, kills or quarantines anything on its own. It reads the image and
-reports. When an analysis leaves suspicious memory extracted into `case/dumps/` (raw bytes
-that may be working malware), it **offers** to quarantine it, and the default is to keep
-it as is.
+reports. It saves two kinds of evidence into `case/dumps/`:
 
-Quarantining a region **defangs** it into `case/quarantine/*.mtq`: the bytes are XORed with
+- **Injected memory regions** (from malfind), and
+- **the executables of critical and high processes**, extracted from the image after
+  scoring, so the malware itself is kept even when it never injected anything (WannaCry
+  doesn't). Any other process can be extracted on demand (**Extract executable** in the
+  app, `memtriage extract` on the command line); `--extract none` turns it off.
+
+These are raw bytes that may be working malware, so afterwards memtriage **offers** to
+quarantine them, and the default is to keep them as they are.
+
+Quarantining a file **defangs** it into `case/quarantine/*.mtq`: the bytes are XORed with
 a random key stored in the file, so they can't be run by accident and antivirus can't
 match (and delete) your evidence. It is not encryption, and it is fully reversible:
 
 - The SHA-256 of the original is recorded, checked before the raw file is removed, and
   checked again on restore. A damaged file is never half-restored.
-- The hex view keeps working: quarantined regions are decoded in memory only.
+- The hex view keeps working: quarantined files are decoded in memory only.
 - Every quarantine and restore is logged to `case/quarantine/log.jsonl` with the reason
   (the process's score and signals).
 - It only acts on files in the case folder. It cannot touch the computer the memory
   image came from.
 
-In the app: **Quarantine extracted memory…** / **Restore…** on any process, the
+In the app: **Extract executable**, **Quarantine extracted memory…** and **Restore…** on any
+process, the
 **Quarantine** menu (all critical and high, all flagged, restore everything, log), and the
 offer after each analysis.
 
@@ -72,9 +80,10 @@ offer after each analysis.
 memtriage analyze image.raw -o case/      # run plugins, parse and score into a case folder
 memtriage score case/ --config my.yaml    # re-score with your own weights (no Volatility run)
 memtriage parse case/                     # re-parse saved plugin output
-memtriage quarantine case/                # defang extracted memory of high+ processes
+memtriage extract case/ --pid 4242       # extract more process executables from the image
+memtriage quarantine case/                # defang extracted files of high+ processes
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
-memtriage restore case/ --all             # turn quarantined regions back into raw files
+memtriage restore case/ --all             # turn quarantined files back into raw files
 memtriage default-config > my.yaml        # start a custom scoring config
 memtriage plugins                         # list the Volatility plugins it runs
 ```
@@ -157,6 +166,11 @@ Result: the four malware processes are now the **top four** (taskhsvc 45, the dr
 both `@WanaDecryptor@` 20), above the only other hit (Defender's host, LOW). Re-checking
 Lab 1 with the new rules kept it at 1 of 48: the memory capture tool (`DumpIt.exe`, run
 from Downloads) is allowlisted, since it is in nearly every image.
+
+WannaCry injects nothing, so at first there was nothing of the malware itself to keep or
+quarantine. Executable extraction fixed that: all four binaries (the 3.5 MB dropper, the
+Tor client and both decryptors) came out of the image in under 3 seconds, were
+quarantined, and still open in the hex view with matching SHA-256.
 
 ![memtriage on the WannaCry image: the renamed Tor client ranked first, with its Tor port as the top reason](docs/wannacry.png)
 

@@ -29,10 +29,15 @@ from PySide6.QtWidgets import (
 
 from memtriage import __version__
 from memtriage.case import Case
-from memtriage.gui.analysis import IMAGE_FILTER, AnalyzeDialog, ProgressDialog
+from memtriage.gui.analysis import (
+    IMAGE_FILTER,
+    AnalyzeDialog,
+    ProgressDialog,
+    run_with_progress,
+)
 from memtriage.gui.case_view import CaseView
 from memtriage.gui.theme import mono_font, plain_label
-from memtriage.pipeline import LoadedCase, load_case
+from memtriage.pipeline import LoadedCase, extract_executables, load_case
 from memtriage.quarantine import (
     QuarantineError,
     dumped_regions,
@@ -125,6 +130,7 @@ class MainWindow(QMainWindow):
         self.view.status_message.connect(lambda m: self.statusBar().showMessage(m))
         self.view.detail.quarantine_requested.connect(lambda pid: self.quarantine_pids([pid]))
         self.view.detail.restore_requested.connect(lambda pid: self.restore_pids([pid]))
+        self.view.detail.extract_requested.connect(lambda pid: self.extract_pids([pid]))
         self.stack = QStackedWidget()
         self.stack.addWidget(self.start)
         self.stack.addWidget(self.view)
@@ -320,18 +326,21 @@ class MainWindow(QMainWindow):
                 counts[pid] = raw
         return counts
 
-    def offer_quarantine(self):
-        """After an analysis: report first, then offer (never force) quarantine."""
-        counts = self._raw_counts(self._pids_at_least("high"))
+    def offer_quarantine(self, pids: list[int] | None = None):
+        """After an analysis or extraction: report first, then offer (never force)
+        quarantine."""
+        counts = self._raw_counts(self._pids_at_least("high") if pids is None else pids)
         if not counts:
             return
         files = sum(counts.values())
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Warning)
         box.setWindowTitle("Suspicious memory extracted")
-        box.setText(f"{len(counts)} critical/high process{'es' if len(counts) != 1 else ''} "
-                    f"left {files} extracted memory region{'s' if files != 1 else ''} in the "
-                    f"case folder as raw files that may contain working malware.")
+        who = ("critical/high " if pids is None else "") + \
+            f"process{'es' if len(counts) != 1 else ''}"
+        box.setText(f"{len(counts)} {who} left {files} extracted "
+                    f"file{'s' if files != 1 else ''} (executables and injected memory) in "
+                    f"the case folder as raw files that may contain working malware.")
         box.setInformativeText(
             "Quarantine defangs them so they can't run and antivirus won't delete the "
             "evidence. You can still view them here and restore them at any time.\n\n"
@@ -348,7 +357,7 @@ class MainWindow(QMainWindow):
         counts = self._raw_counts(pids)
         if not counts:
             QMessageBox.information(self, "Quarantine",
-                                    "There are no raw extracted memory regions to quarantine "
+                                    "There are no raw extracted files to quarantine "
                                     "for the selected process(es).")
             return
         files = sum(counts.values())
@@ -357,7 +366,7 @@ class MainWindow(QMainWindow):
                               for p in list(counts)[:6]) + (" …" if len(counts) > 6 else "")
             answer = QMessageBox.question(
                 self, "Quarantine extracted memory?",
-                f"Quarantine {files} extracted region{'s' if files != 1 else ''} from "
+                f"Quarantine {files} extracted file{'s' if files != 1 else ''} from "
                 f"{names}?\n\nThey will be defanged and moved to quarantine/ in the case "
                 f"folder. You can restore them at any time.\n\n{self.QUARANTINE_NOTE}")
             if answer != QMessageBox.StandardButton.Yes:
@@ -373,9 +382,9 @@ class MainWindow(QMainWindow):
                 errors.append(f"PID {pid}: {exc}")
         self.reload_case()
         if errors:
-            QMessageBox.warning(self, "Quarantine", "Some regions were not quarantined:\n"
+            QMessageBox.warning(self, "Quarantine", "Some files were not quarantined:\n"
                                 + "\n".join(errors))
-        self.statusBar().showMessage(f"Quarantined {done} region{'s' if done != 1 else ''}.")
+        self.statusBar().showMessage(f"Quarantined {done} file{'s' if done != 1 else ''}.")
 
     def restore_pids(self, pids: list[int]):
         if not self.case:
@@ -395,7 +404,34 @@ class MainWindow(QMainWindow):
         self.reload_case()
         if errors:
             QMessageBox.warning(self, "Restore", "\n".join(errors))
-        self.statusBar().showMessage(f"Restored {done} region{'s' if done != 1 else ''}.")
+        self.statusBar().showMessage(f"Restored {done} file{'s' if done != 1 else ''}.")
+
+    def extract_pids(self, pids: list[int]):
+        """Extract executables on demand (background thread, cancellable), then offer
+        quarantine for what was extracted."""
+        if not self.case or not pids:
+            return
+        root = self.case.root
+        result = run_with_progress(
+            self, "Extracting executable…",
+            f"Extracting the executable of {len(pids)} process"
+            f"{'es' if len(pids) != 1 else ''} from the memory image…",
+            lambda cancel: extract_executables(root, pids, cancel=cancel))
+        if result is None:
+            return  # cancelled or crashed (already reported)
+        self.reload_case()
+        if not result.ok:
+            QMessageBox.warning(self, "Extract executable",
+                                f"Volatility could not extract it:\n{result.error}")
+            return
+        got = [e for e in self.case.snapshot.executables if e.pid in pids]
+        if not got:
+            QMessageBox.information(
+                self, "Extract executable",
+                "Volatility ran but wrote no executable (the process may have exited, or "
+                "its memory was paged out).")
+            return
+        self.offer_quarantine(pids)
 
     def restore_all(self):
         pids = sorted({e.pid for e in list_quarantine(self.case.root) if e.pid is not None})

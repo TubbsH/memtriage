@@ -7,9 +7,16 @@ import sys
 from pathlib import Path
 
 from memtriage import __version__
-from memtriage.pipeline import CaseExistsError, LoadedCase, load_case, run_analysis
+from memtriage.pipeline import (
+    CaseExistsError,
+    LoadedCase,
+    extract_executables,
+    load_case,
+    run_analysis,
+)
 from memtriage.quarantine import (
     QuarantineError,
+    dumped_regions,
     list_quarantine,
     quarantine_process,
     restore_process,
@@ -51,7 +58,8 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     try:
         outcome = run_analysis(Path(args.image), Path(args.output), plugins, vol=args.vol,
                                config=config, timeout_s=args.timeout, overwrite=args.force,
-                               on_plugin_start=started, on_plugin_done=done)
+                               on_plugin_start=started, on_plugin_done=done,
+                               extract_level=None if args.extract == "none" else args.extract)
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -64,17 +72,23 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     _print_parse_summary(outcome.loaded)
     _print_scores(outcome.loaded, args.top)
     loaded = outcome.loaded
-    raw = [r for r in loaded.snapshot.regions
-           if r.dump_file and (loaded.root / r.dump_file).is_file()]
+    if outcome.extraction is not None:
+        ex = outcome.extraction
+        got = [e for e in loaded.snapshot.executables]
+        print(f"\nExtracted {len(got)} executable(s) of critical/high processes"
+              + ("" if ex.ok else f" (failed: {ex.error})") + ".")
+    raw_by_pid = {p: dumped_regions(loaded.root, loaded.snapshot, p)[0]
+                  for p in loaded.snapshot.processes}
     high = set(_pids_for(loaded, None, "high"))
-    raw_high = [r for r in raw if r.pid in high]
+    raw_high = sum(n for p, n in raw_by_pid.items() if p in high)
+    raw_all = sum(raw_by_pid.values())
     if raw_high:
-        print(f"\n{len(raw_high)} extracted memory region(s) from critical/high processes are "
-              f"in {loaded.root / 'dumps'} as raw files. To defang them (reversible):\n"
-              f"  memtriage quarantine {loaded.root} --severity high")
-    elif raw:
-        print(f"\n{len(raw)} extracted memory region(s) are in {loaded.root / 'dumps'} as raw "
-              f"files (none from critical/high processes). To defang a process's regions:\n"
+        print(f"\n{raw_high} extracted file(s) from critical/high processes are in "
+              f"{loaded.root / 'dumps'} as raw files that may be working malware. To defang "
+              f"them (reversible):\n  memtriage quarantine {loaded.root} --severity high")
+    elif raw_all:
+        print(f"\n{raw_all} extracted file(s) are in {loaded.root / 'dumps'} as raw files "
+              f"(none from critical/high processes). To defang a process's files:\n"
               f"  memtriage quarantine {loaded.root} --pid PID")
     return 1 if outcome.failures == n else 0
 
@@ -153,7 +167,7 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
         entries = list_quarantine(loaded.root)
         for e in entries:
             print(f"PID {e.pid:<6} {e.process or '':<16} {e.original}  sha256 {e.sha256}")
-        print(f"{len(entries)} quarantined region(s) in {loaded.root / 'quarantine'}")
+        print(f"{len(entries)} quarantined file(s) in {loaded.root / 'quarantine'}")
         return 0
     done = []
     for pid in _pids_for(loaded, args.pid, args.severity):
@@ -166,7 +180,7 @@ def cmd_quarantine(args: argparse.Namespace) -> int:
             print(f"error: PID {pid}: {exc}", file=sys.stderr)
     for e in done:
         print(f"quarantined  PID {e.pid:<6} {e.original} -> {e.quarantined}")
-    print(f"{len(done)} region(s) quarantined. This only affects files in the case folder, "
+    print(f"{len(done)} file(s) quarantined. This only affects files in the case folder, "
           f"not the computer the image came from.")
     return 0
 
@@ -187,7 +201,27 @@ def cmd_restore(args: argparse.Namespace) -> int:
             print(f"error: PID {pid}: {exc}", file=sys.stderr)
     for e in done:
         print(f"restored     PID {e.pid:<6} {e.original}")
-    print(f"{len(done)} region(s) restored as raw files (they may contain working malware).")
+    print(f"{len(done)} file(s) restored as raw files (they may contain working malware).")
+    return 0
+
+
+def cmd_extract(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    pids = _pids_for(loaded, args.pid, args.severity)
+    if not pids:
+        print("No processes match; nothing to extract.")
+        return 0
+    result = extract_executables(loaded.root, pids, vol=args.vol, timeout_s=args.timeout)
+    if not result.ok:
+        print(f"error: extraction failed: {result.error}", file=sys.stderr)
+        return 1
+    loaded = load_case(loaded.root, loaded.config)
+    for e in loaded.snapshot.executables:
+        if e.pid in pids:
+            print(f"extracted    PID {e.pid:<6} {e.process:<16} {e.dump_file}")
+    print(f"These are raw executables that may be working malware. To defang them "
+          f"(reversible):\n  memtriage quarantine {loaded.root} "
+          + " ".join(f"--pid {p}" for p in pids))
     return 0
 
 
@@ -225,6 +259,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="overwrite an existing case folder")
     p.add_argument("--config", help="scoring.yaml to merge over the defaults")
     p.add_argument("--top", type=int, default=10, help="flagged processes to print (default 10)")
+    p.add_argument("--extract", choices=["critical", "high", "medium", "low", "none"],
+                   default="high",
+                   help="after scoring, extract the executables of processes at this severity "
+                        "or worse (default: high; 'none' to skip)")
     p.set_defaults(func=cmd_analyze)
 
     p = sub.add_parser("parse", help="re-parse a case's saved plugin output (no Volatility run)")
@@ -239,7 +277,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser(
         "quarantine", help="defang extracted malware memory in a case (reversible)",
-        description="Defang the memory regions memtriage extracted into CASE/dumps so they "
+        description="Defang the files memtriage extracted into CASE/dumps (executables "
+                    "and injected memory regions) so they "
                     "can't run and antivirus won't delete them. Reversible with `restore`. "
                     "Does not touch the computer the memory image came from.")
     p.add_argument("case", help="case folder")
@@ -249,11 +288,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--list", action="store_true", help="list what is quarantined")
     p.set_defaults(func=cmd_quarantine)
 
-    p = sub.add_parser("restore", help="turn quarantined regions back into raw files")
+    p = sub.add_parser("restore", help="turn quarantined files back into raw files")
     p.add_argument("case", help="case folder")
     p.add_argument("--pid", type=int, action="append", help="process to restore (repeatable)")
     p.add_argument("--all", action="store_true", help="restore everything")
     p.set_defaults(func=cmd_restore)
+
+    p = sub.add_parser(
+        "extract", help="extract process executables from the image into the case",
+        description="Extract the executables of chosen processes (default: critical and "
+                    "high) from the memory image into CASE/dumps, so they can be analyzed "
+                    "or quarantined.")
+    p.add_argument("case", help="case folder")
+    p.add_argument("--pid", type=int, action="append", help="process to extract (repeatable)")
+    p.add_argument("--severity", choices=SEVERITY_LEVELS, default=None,
+                   help="extract every process at or above this severity (default: high)")
+    p.add_argument("--vol", help="Volatility 3 executable or vol.py (default: as analyzed)")
+    p.add_argument("--timeout", type=float, default=None, help="timeout in seconds")
+    p.set_defaults(func=cmd_extract)
 
     p = sub.add_parser("default-config", help="print the default scoring.yaml to customize")
     p.set_defaults(func=cmd_default_config)

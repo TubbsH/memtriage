@@ -63,6 +63,7 @@ class AnalysisRequest:
     config_path: Path | None = None
     overwrite: bool = False
     config: dict = field(default_factory=dict)
+    extract_level: str | None = "high"
 
 
 def _browse_row(edit: QLineEdit, button_text: str = "Browse…") -> tuple[QWidget, QPushButton]:
@@ -117,6 +118,12 @@ class AnalyzeDialog(QDialog):
         self.timeout_spin.setRange(0, 24 * 60)
         self.timeout_spin.setSuffix(" min")
         self.timeout_spin.setSpecialValueText("No limit")
+        self.extract_check = QCheckBox(
+            "After scoring, extract the executables of critical and high processes")
+        self.extract_check.setChecked(True)
+        self.extract_check.setToolTip(
+            "Saves the suspicious programs themselves into the case folder as evidence. "
+            "They may be working malware; you are offered quarantine afterwards.")
         self.config_edit = QLineEdit()
         self.config_edit.setPlaceholderText("Built-in defaults")
         config_row, config_btn = _browse_row(self.config_edit)
@@ -136,6 +143,7 @@ class AnalyzeDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addLayout(form)
         layout.addWidget(plugins_box)
+        layout.addWidget(self.extract_check)
         layout.addWidget(adv)
         layout.addWidget(self.buttons)
 
@@ -211,7 +219,8 @@ class AnalyzeDialog(QDialog):
             image=image, case_root=case_root, plugins=plugins,
             vol=self.vol_edit.text().strip() or None,
             timeout_s=minutes * 60 if minutes else None,
-            config_path=config_path, overwrite=overwrite, config=config)
+            config_path=config_path, overwrite=overwrite, config=config,
+            extract_level="high" if self.extract_check.isChecked() else None)
         self.accept()
 
     def request(self) -> AnalysisRequest | None:
@@ -221,6 +230,8 @@ class AnalyzeDialog(QDialog):
 class AnalysisWorker(QObject):
     plugin_started = Signal(int, int, str)
     plugin_done = Signal(int, int, object)
+    extract_started = Signal(object)        # list of PIDs
+    extract_done = Signal(object, object)   # PIDs, PluginResult or None
     finished = Signal(object)   # AnalysisOutcome
     failed = Signal(str)
 
@@ -237,11 +248,66 @@ class AnalysisWorker(QObject):
                 r.image, r.case_root, r.plugins, vol=r.vol, config=r.config,
                 timeout_s=r.timeout_s, overwrite=r.overwrite, cancel=self.cancel_event,
                 on_plugin_start=lambda i, n, spec: self.plugin_started.emit(i, n, spec.name),
-                on_plugin_done=lambda i, n, res: self.plugin_done.emit(i, n, res))
+                on_plugin_done=lambda i, n, res: self.plugin_done.emit(i, n, res),
+                extract_level=r.extract_level,
+                on_extract_start=lambda pids: self.extract_started.emit(pids),
+                on_extract=lambda pids, res: self.extract_done.emit(pids, res))
         except Exception as exc:  # noqa: BLE001 (report it; the thread must not die silently)
             self.failed.emit(f"{type(exc).__name__}: {exc}")
             return
         self.finished.emit(outcome)
+
+
+class _FunctionWorker(QObject):
+    finished = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, fn):
+        super().__init__()
+        self.fn = fn
+        self.cancel_event = threading.Event()
+
+    @Slot()
+    def run(self):
+        try:
+            result = self.fn(self.cancel_event)
+        except Exception as exc:  # noqa: BLE001 (report it; the thread must not die silently)
+            self.failed.emit(f"{type(exc).__name__}: {exc}")
+            return
+        self.finished.emit(result)
+
+
+def run_with_progress(parent, title: str, text: str, fn):
+    """Run ``fn(cancel_event)`` on a background thread behind a busy dialog with Cancel.
+    Returns its result, or None if it was cancelled or raised (errors are shown)."""
+    from PySide6.QtCore import QEventLoop
+    from PySide6.QtWidgets import QProgressDialog
+
+    dialog = QProgressDialog(text, "Cancel", 0, 0, parent)
+    dialog.setWindowTitle(title)
+    dialog.setMinimumDuration(0)
+    dialog.setAutoClose(False)
+    thread = QThread(parent)
+    worker = _FunctionWorker(fn)
+    worker.moveToThread(thread)
+    loop = QEventLoop()
+    outcome = {}
+    worker.finished.connect(lambda r: (outcome.setdefault("result", r), loop.quit()))
+    worker.failed.connect(lambda m: (outcome.setdefault("error", m), loop.quit()))
+    dialog.canceled.connect(worker.cancel_event.set)
+    thread.started.connect(worker.run)
+    thread.start()
+    dialog.show()
+    loop.exec()
+    thread.quit()
+    thread.wait(5000)
+    cancelled = worker.cancel_event.is_set()
+    dialog.canceled.disconnect()  # closing a QProgressDialog emits canceled
+    dialog.close()
+    if "error" in outcome:
+        QMessageBox.critical(parent, title, outcome["error"])
+        return None
+    return None if cancelled else outcome.get("result")
 
 
 class ProgressDialog(QDialog):
@@ -258,10 +324,13 @@ class ProgressDialog(QDialog):
 
         self.status = QLabel("Starting Volatility…")
         self.bar = QProgressBar()
-        self.bar.setRange(0, len(request.plugins))
+        self._extract = request.extract_level is not None
+        self.bar.setRange(0, len(request.plugins) + (1 if self._extract else 0))
         self.list = QListWidget()
         for spec in request.plugins:
             self.list.addItem(f"○  {spec.name}")
+        if self._extract:
+            self.list.addItem("○  Extract executables of critical/high processes")
         self.elapsed = QLabel()
         self.keep_open = QCheckBox("Keep this window open when finished")
         self.cancel_btn = QPushButton("Cancel")
@@ -288,6 +357,8 @@ class ProgressDialog(QDialog):
         self.thread_.started.connect(self.worker.run)
         self.worker.plugin_started.connect(self._started)
         self.worker.plugin_done.connect(self._done)
+        self.worker.extract_started.connect(self._extract_started)
+        self.worker.extract_done.connect(self._extract_done)
         self.worker.finished.connect(self._finished)
         self.worker.failed.connect(self._failed)
         self.thread_.start()
@@ -309,6 +380,25 @@ class ProgressDialog(QDialog):
             item.setText(f"✗  {result.name}  —  {result.error}")
             item.setForeground(QColor(SEVERITY_COLORS["critical"]))
         self.bar.setValue(i + 1)
+
+    def _extract_started(self, pids):
+        item = self.list.item(self.list.count() - 1)
+        item.setText(f"▶  Extracting executables of {len(pids)} process"
+                     f"{'es' if len(pids) != 1 else ''}…")
+        self.status.setText("Extracting the executables of critical/high processes…")
+        self.list.scrollToItem(item)
+
+    def _extract_done(self, pids, result):
+        item = self.list.item(self.list.count() - 1)
+        if result is None:
+            item.setText("–  Extract executables: no critical/high processes")
+        elif result.ok:
+            item.setText(f"✓  Extracted executables ({result.rows} of {len(pids)} processes "
+                         f"reachable) in {result.duration_s:.1f}s")
+        else:
+            item.setText(f"✗  Extract executables  —  {result.error}")
+            item.setForeground(QColor(SEVERITY_COLORS["critical"]))
+        self.bar.setValue(self.bar.maximum())
 
     def _stop_thread(self):
         self._timer.stop()

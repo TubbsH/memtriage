@@ -65,6 +65,16 @@ class InjectedRegion:
 
 
 @dataclass
+class ExtractedExecutable:
+    """A process's executable image, extracted from memory (``windows.pslist --dump``)."""
+
+    pid: int
+    process: str
+    base: int | None
+    dump_file: str | None  # path relative to the case root
+
+
+@dataclass
 class Module:
     """One ldrmodules row: a mapped image and whether each PEB loader list knows about it."""
 
@@ -162,11 +172,15 @@ class Snapshot:
     hollowing: list[HollowingNote] = field(default_factory=list)
     masquerades: list[Masquerade] = field(default_factory=list)
     ghosting: list[Ghosting] = field(default_factory=list)
+    executables: list[ExtractedExecutable] = field(default_factory=list)
     # plugin key -> did it run successfully. Lets scoring tell "clean" from "not checked".
     plugin_ok: dict[str, bool] = field(default_factory=dict)
 
     def regions_for(self, pid: int) -> list[InjectedRegion]:
         return [r for r in self.regions if r.pid == pid]
+
+    def executables_for(self, pid: int) -> list[ExtractedExecutable]:
+        return [e for e in self.executables if e.pid == pid]
 
     def modules_for(self, pid: int) -> list[Module]:
         return [m for m in self.modules if m.pid == pid]
@@ -191,6 +205,7 @@ class Snapshot:
             "hollowing": [asdict(h) for h in self.hollowing],
             "masquerades": [asdict(m) for m in self.masquerades],
             "ghosting": [asdict(g) for g in self.ghosting],
+            "executables": [asdict(e) for e in self.executables],
         }
 
 
