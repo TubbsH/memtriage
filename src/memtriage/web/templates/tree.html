@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% from "_macros.html" import proc_link %}
+{% block title %}Process tree · memtriage{% endblock %}
+{% block content %}
+{% macro node(p, seen) %}
+  <li>
+    {{ proc_link(p, case) }}
+    {% if p.sources == ['psscan'] %}<span class="tag">unlinked</span>{% endif %}
+    {% if p.exit_time %}<span class="tag muted">exited</span>{% endif %}
+    {% if p.cmdline %}<span class="cmd" title="{{ p.cmdline }}">{{ p.cmdline }}</span>{% endif %}
+    {% set kids = case.children(p.pid) | rejectattr('pid', 'in', seen) | list %}
+    {% if kids %}
+    <ul>{% for c in kids %}{{ node(c, seen + [p.pid]) }}{% endfor %}</ul>
+    {% endif %}
+  </li>
+{% endmacro %}
+<section class="panel">
+  <h1>Process tree</h1>
+  <p class="muted small">Colored dots mark flagged processes. Processes whose parent is not in
+    the image start their own branch.</p>
+  <ul class="tree">
+    {% for r in case.tree_roots() %}{{ node(r, [r.pid]) }}{% endfor %}
+  </ul>
+</section>
+{% endblock %}

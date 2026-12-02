@@ -149,9 +149,29 @@ def cmd_plugins(_args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_serve(_args: argparse.Namespace) -> int:
-    print("memtriage serve: the web UI is not built yet (roadmap step 4).", file=sys.stderr)
-    return 2
+def cmd_serve(args: argparse.Namespace) -> int:
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    from memtriage.web.app import create_app
+
+    case = _open_case(args.case)
+    if not (case.root / "findings.json").exists():
+        print(f"note: {case.root} has no findings.json yet; run `memtriage score "
+              f"{case.root}` (the page will say so too).", file=sys.stderr)
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print(f"warning: listening on {args.host} makes this case (process lists, command "
+              f"lines, memory bytes) readable by anyone who can reach this machine.",
+              file=sys.stderr)
+
+    url = f"http://{'localhost' if args.host in ('127.0.0.1', '::1') else args.host}:{args.port}/"
+    print(f"memtriage: serving {case.root} at {url}  (Ctrl+C to stop)")
+    if args.open:
+        threading.Timer(1.0, webbrowser.open, args=(url,)).start()
+    uvicorn.run(create_app(case.root), host=args.host, port=args.port, log_level="warning")
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -187,8 +207,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("plugins", help="list the Volatility plugins memtriage runs")
     p.set_defaults(func=cmd_plugins)
 
-    p = sub.add_parser("serve", help="browse a case in the local web UI (not built yet)")
+    p = sub.add_parser("serve", help="browse a case in the local web UI")
     p.add_argument("case", help="case folder")
+    p.add_argument("--host", default="127.0.0.1",
+                   help="address to listen on (default 127.0.0.1: this machine only)")
+    p.add_argument("--port", type=int, default=8000, help="port (default 8000)")
+    p.add_argument("--open", action="store_true", help="open the page in your browser")
     p.set_defaults(func=cmd_serve)
     return parser
 

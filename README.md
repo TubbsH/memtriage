@@ -28,8 +28,23 @@ memtriage analyze image.raw -o case/      # run plugins, parse and score into a 
 memtriage score case/ --config my.yaml    # re-score with your own weights (no Volatility run)
 memtriage parse case/                     # re-parse saved plugin output
 memtriage default-config > my.yaml        # start a custom scoring config
-memtriage serve case/                     # browse ranked findings (coming soon)
+memtriage serve case/ --open              # browse findings at http://localhost:8000
 ```
+
+### Web UI
+
+`memtriage serve` opens a read-only local site over the case folder:
+
+- **Findings**: every process ranked by score, with its top reasons. Filter by severity,
+  search by name, PID or reason (press `/`), and see which plugins failed.
+- **Process page**: every signal with its weight and evidence, the parent chain, children,
+  a hex view of each injected region, hidden DLLs and network connections.
+- **Process tree**: the full tree with flagged processes marked.
+- **JSON API**: `/api/findings`, `/api/snapshot`, `/api/manifest`, `/api/process/{pid}`.
+
+It listens on `127.0.0.1` only by default. Text from the memory image is always escaped,
+since malware controls its own command lines and names. Re-running `memtriage score` shows
+up on the next refresh.
 
 Example output:
 
@@ -90,7 +105,7 @@ pytest
 - [x] Project skeleton, Volatility runner, case folder
 - [x] Parse plugin output into a common model (processes, injected regions, modules, connections, hollowing, masquerading)
 - [x] Suspicion scoring engine with `scoring.yaml`
-- [ ] Local web UI
+- [x] Local web UI
 - [ ] Optional Ghidra (PyGhidra) stage for dumped regions
 - [ ] Docker image and first release
 

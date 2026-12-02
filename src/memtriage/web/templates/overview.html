@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% from "_macros.html" import badge, score %}
+{% block title %}Findings · memtriage{% endblock %}
+{% block content %}
+{% set summary = case.findings.summary %}
+{% set plugins = case.manifest.plugins %}
+{% set failed = plugins | rejectattr('ok') | list %}
+
+<section class="cards">
+  {% for sev in ['critical', 'high', 'medium', 'low'] %}
+  <button class="card sev-{{ sev }}" data-sev-filter="{{ sev }}" type="button">
+    <span class="card-num">{{ summary.get(sev, 0) }}</span>
+    <span class="card-label">{{ sev }}</span>
+  </button>
+  {% endfor %}
+  <div class="card neutral">
+    <span class="card-num">{{ findings | length }}</span>
+    <span class="card-label">processes</span>
+  </div>
+  <div class="card neutral">
+    <span class="card-num">{{ plugins | length - failed | length }}/{{ plugins | length }}</span>
+    <span class="card-label">plugins ok</span>
+  </div>
+</section>
+
+{% if case.findings.skipped_rules %}
+<div class="notice">
+  <strong>Not checked:</strong> these rules could not run because a plugin failed, so a
+  clean result for them means nothing.
+  <ul>
+  {% for rule, missing in case.findings.skipped_rules.items() %}
+    <li><code>{{ rule }}</code> needs {{ missing | join(', ') }}</li>
+  {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
+<section class="panel">
+  <div class="toolbar">
+    <h1>Ranked processes</h1>
+    <input id="search" type="search" placeholder="Filter by name, PID, reason…" autocomplete="off">
+    <label class="toggle"><input id="show-clean" type="checkbox"> show unflagged</label>
+  </div>
+  <table class="findings" id="findings">
+    <thead>
+      <tr><th class="num">Score</th><th>Severity</th><th>Process</th><th class="num">PID</th>
+          <th class="num">PPID</th><th>Top reasons</th></tr>
+    </thead>
+    <tbody>
+    {% for f in findings %}
+      {% set p = f.process %}
+      <tr data-sev="{{ f.severity }}" data-score="{{ f.score }}"
+          data-text="{{ (p.name ~ ' ' ~ p.pid ~ ' ' ~ (f.signals | map(attribute='reason') | join(' '))) | lower }}"
+          {% if f.score == 0 %}hidden{% endif %}>
+        <td class="num">{{ score(f.score, f.severity) }}</td>
+        <td>{{ badge(f.severity) }}</td>
+        <td>
+          <a href="/process/{{ p.pid }}" class="proc-name">{{ p.name or '?' }}</a>
+          {% if p.sources == ['psscan'] %}<span class="tag" title="Not in the active process list">unlinked</span>{% endif %}
+          {% if p.exit_time %}<span class="tag muted" title="Exited {{ p.exit_time }}">exited</span>{% endif %}
+        </td>
+        <td class="num mono">{{ p.pid }}</td>
+        <td class="num mono">{{ p.ppid if p.ppid is not none else '—' }}</td>
+        <td class="reasons">
+          {% for s in f.signals[:2] %}
+            <div><span class="w">+{{ s.weight }}</span> {{ s.reason }}</div>
+          {% endfor %}
+          {% if f.signals | length > 2 %}<div class="more">+{{ f.signals | length - 2 }} more</div>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p class="empty" id="empty" hidden>No processes match.</p>
+</section>
+
+<section class="panel">
+  <h2>Plugins</h2>
+  <table class="plain">
+    <thead><tr><th>Plugin</th><th>Status</th><th class="num">Rows</th><th class="num">Time</th><th>Error</th></tr></thead>
+    <tbody>
+    {% for pl in plugins %}
+      <tr>
+        <td class="mono">{{ pl.name }}</td>
+        <td>{% if pl.ok %}<span class="ok">ok</span>{% else %}<span class="fail">failed</span>{% endif %}</td>
+        <td class="num mono">{{ pl.rows }}</td>
+        <td class="num mono">{{ '%.1f' | format(pl.duration_s) }}s</td>
+        <td class="mono muted">{{ pl.error or '' }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='overview.js') }}"></script>{% endblock %}
