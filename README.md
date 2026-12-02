@@ -6,7 +6,7 @@ image, optionally hands suspicious memory regions to
 [Ghidra](https://github.com/NationalSecurityAgency/ghidra) for automatic analysis, and ranks
 every process by a suspicion score where each point comes with a plain-English reason.
 
-> Status: **v0.1.0**, the first release ([download](https://github.com/TubbsH/memtriage/releases/latest)). Tested on two real images, see [Tested on real images](#tested-on-real-images). Next: the optional Ghidra stage ([roadmap](#roadmap)).
+> Status: **v0.2.0** ([download](https://github.com/TubbsH/memtriage/releases/latest)). Tested on two real images, see [Tested on real images](#tested-on-real-images). Includes the optional [Ghidra stage](#ghidra-stage-optional).
 
 ![memtriage desktop app: ranked processes with the reasons and evidence for each score](docs/screenshot.png)
 

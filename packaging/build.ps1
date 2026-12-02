@@ -12,7 +12,7 @@ function Invoke-Step($what, [scriptblock]$cmd) {
     if ($LASTEXITCODE -ne 0) { Write-Error "$what failed (exit $LASTEXITCODE)"; exit 1 }
 }
 
-Invoke-Step "pip install" { python -m pip install --quiet -e ".[gui,build]" 2>&1 | Out-Host }
+Invoke-Step "pip install" { python -m pip install --quiet -e ".[gui,ghidra,build]" 2>&1 | Out-Host }
 Invoke-Step "PyInstaller" {
     python -m PyInstaller --noconfirm --clean --log-level WARN --distpath dist `
         --workpath build packaging\memtriage.spec 2>&1 | Out-Host
@@ -26,6 +26,13 @@ Invoke-Step "bundled Volatility" {
     if (-not ($help -match "windows\.malware\.malfind")) { $global:LASTEXITCODE = 1; return }
     Write-Host "bundled $($help[0])"
 }
+
+# The Ghidra stage must be in the bundle (PyGhidra + JPype's Java bridge); without them
+# the release would quietly ship without it.
+foreach ($need in @("dist\memtriage\_internal\pyghidra", "dist\memtriage\_internal\org.jpype.jar")) {
+    if (-not (Test-Path $need)) { Write-Error "missing from bundle: $need"; exit 1 }
+}
+Write-Host "bundled Ghidra stage (PyGhidra, JPype)"
 
 $version = python -c "import memtriage; print(memtriage.__version__)"
 $zip = "dist\memtriage-$version-windows-x64.zip"
