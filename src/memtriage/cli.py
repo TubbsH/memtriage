@@ -63,12 +63,19 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     print(f"\n{n - outcome.failures}/{n} plugins succeeded.")
     _print_parse_summary(outcome.loaded)
     _print_scores(outcome.loaded, args.top)
-    raw = [r for r in outcome.loaded.snapshot.regions
-           if r.dump_file and (outcome.loaded.root / r.dump_file).is_file()]
-    if raw:
-        print(f"\n{len(raw)} extracted memory region(s) are in {outcome.loaded.root / 'dumps'} "
-              f"as raw files. To defang them (reversible):\n"
-              f"  memtriage quarantine {outcome.loaded.root} --severity high")
+    loaded = outcome.loaded
+    raw = [r for r in loaded.snapshot.regions
+           if r.dump_file and (loaded.root / r.dump_file).is_file()]
+    high = set(_pids_for(loaded, None, "high"))
+    raw_high = [r for r in raw if r.pid in high]
+    if raw_high:
+        print(f"\n{len(raw_high)} extracted memory region(s) from critical/high processes are "
+              f"in {loaded.root / 'dumps'} as raw files. To defang them (reversible):\n"
+              f"  memtriage quarantine {loaded.root} --severity high")
+    elif raw:
+        print(f"\n{len(raw)} extracted memory region(s) are in {loaded.root / 'dumps'} as raw "
+              f"files (none from critical/high processes). To defang a process's regions:\n"
+              f"  memtriage quarantine {loaded.root} --pid PID")
     return 1 if outcome.failures == n else 0
 
 

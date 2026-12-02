@@ -104,7 +104,8 @@ def test_detail_tabs_for_powershell(opened):
     assert d.tabs.tabText(d.tab_memory) == "Memory (1)"
     assert "4d 5a 90 00" in d.hex.toPlainText()
     assert "pid.4242" in d.hex_note.text()
-    assert d.modules.rowCount() == 1 and "evil.dll" in d.modules.item(0, 4).text()
+    assert d.modules.rowCount() == 1 and "evil.dll" in d.modules.item(0, 5).text()
+    assert d.modules.item(0, 0).text() == "outside Windows, in no list"
     assert d.network.item(0, 2).text() == "185.220.101.4:443"
     assert "-enc" in d.facts["cmdline"].text()
     assert 'href="3120"' in d.lineage.text()  # parent chain links to explorer

@@ -405,6 +405,57 @@ def _network(proc, snap, cfg):
                                  "state": c.state} for c in ext]})
 
 
+# --- where and what the program is ----------------------------------------------------
+
+def _image_path(proc) -> str | None:
+    return proc.audit_path or proc.path
+
+
+@rule("user_writable_path", requires=("pstree",))
+def _user_writable(proc, snap, cfg):
+    raw = _image_path(proc)
+    if not raw:
+        return
+    if name_key(raw.rsplit("\\", 1)[-1]) in name_set(cfg.get("allowed_names")):
+        return
+    path = normalize_path(raw)
+    for folder in cfg.get("folders") or ():
+        if folder.lower() in path:
+            yield ((f"Runs from a user-writable folder, where Windows and installed programs "
+                   f"don't normally live: {raw}"), {"path": raw, "matched": folder})
+            return
+
+
+@rule("double_extension", requires=("pstree",))
+def _double_extension(proc, snap, cfg):
+    raw = _image_path(proc)
+    if not raw:
+        return
+    file_name = raw.replace("/", "\\").rsplit("\\", 1)[-1]
+    pattern = cfg.get("pattern")
+    if pattern and re.search(pattern, file_name, re.IGNORECASE):
+        yield (f"Program file name hides its type behind a second extension: {file_name}",
+               {"file_name": file_name, "path": raw})
+
+
+@rule("suspicious_port", requires=("netscan",))
+def _suspicious_port(proc, snap, cfg):
+    ports = {int(k): v for k, v in (cfg.get("ports") or {}).items()}
+    hits = []
+    for c in snap.connections_for(proc.pid):
+        if c.local_port in ports and (c.state or "").upper() == "LISTENING":
+            hits.append((f"listening on {c.local_addr}:{c.local_port}", ports[c.local_port], c))
+        elif c.foreign_port in ports and c.is_external:
+            hits.append((f"connected to {c.foreign_addr}:{c.foreign_port}",
+                         ports[c.foreign_port], c))
+    if hits:
+        what = "; ".join(f"{where} ({label})" for where, label, _ in hits[:3])
+        yield (f"Uses a port associated with anonymizing or attack tools: {what}",
+               {"connections": [{"proto": c.proto, "local": f"{c.local_addr}:{c.local_port}",
+                                 "remote": f"{c.foreign_addr}:{c.foreign_port}",
+                                 "state": c.state, "label": label} for _, label, c in hits]})
+
+
 # --- engine ----------------------------------------------------------------------------
 
 @dataclass

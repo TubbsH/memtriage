@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
@@ -34,7 +35,7 @@ from memtriage.gui.theme import badge_style, mono_font, plain_label, severity_co
 from memtriage.models import Process, ProcessFinding
 from memtriage.pipeline import LoadedCase
 from memtriage.quarantine import dumped_regions, is_quarantined
-from memtriage.scoring import severity
+from memtriage.scoring import hidden_module_kind, severity
 
 
 def _table(headers: list[str]) -> QTableWidget:
@@ -140,7 +141,17 @@ class ProcessDetail(QWidget):
                            ("create_time", "Created"), ("exit_time", "Exited"),
                            ("session_id", "Session"), ("wow64", "32-bit (WoW64)"),
                            ("threads", "Threads"), ("sources", "Seen by")]:
-            self.facts[key] = plain_label(mono=key in ("cmdline", "path", "audit_path"))
+            if key in ("cmdline", "path", "audit_path"):
+                # Paths and command lines can be hundreds of characters with no spaces to
+                # wrap at; a label would force the whole panel that wide. A read-only field
+                # scrolls instead and copies cleanly.
+                field = QLineEdit(readOnly=True)
+                field.setFrame(False)
+                field.setFont(mono_font())
+                field.setStyleSheet("QLineEdit { background: transparent; }")
+                self.facts[key] = field
+            else:
+                self.facts[key] = plain_label()
             form.addRow(label, self.facts[key])
 
         # "Memory" tab
@@ -159,7 +170,7 @@ class ProcessDetail(QWidget):
         mem_lay.addWidget(mem_split, 1)
         mem_lay.addWidget(self.hex_note)
 
-        self.modules = _table(["Base", "InLoad", "InInit", "InMem", "Mapped path"])
+        self.modules = _table(["How", "Base", "InLoad", "InInit", "InMem", "Mapped path"])
         self.network = _table(["Proto", "Local", "Remote", "State", "Created"])
         self.children = QListWidget()
         self.children.itemActivated.connect(
@@ -242,6 +253,8 @@ class ProcessDetail(QWidget):
         }
         for key, value in values.items():
             self.facts[key].setText(value)
+            if isinstance(self.facts[key], QLineEdit):
+                self.facts[key].setCursorPosition(0)  # show the start, not the tail
 
         # Memory
         self._regions_data = [r.__dict__ for r in snap.regions_for(p.pid)]
@@ -259,10 +272,16 @@ class ProcessDetail(QWidget):
         self._set_tab(self.tab_memory, "Memory", len(self._regions_data))
 
         # Hidden DLLs
-        unlinked = [m for m in snap.modules_for(p.pid) if m.unlinked]
-        _fill(self.modules, [[f"{m.base:#x}", _yn(m.in_load), _yn(m.in_init), _yn(m.in_mem),
-                              m.mapped_path or "—"] for m in unlinked], mono_cols=(0, 4))
-        self._set_tab(self.tab_modules, "Hidden DLLs", len(unlinked))
+        # Same classification the unlinked_module rule scores, so the tab never shows
+        # data files (fonts, .mui) the rule deliberately ignores.
+        rule_cfg = (case.config.get("rules") or {}).get("unlinked_module") or {}
+        how = {"partial": "removed from some lists", "outside": "outside Windows, in no list"}
+        hidden = [(m, k) for m in snap.modules_for(p.pid)
+                  if (k := hidden_module_kind(m, rule_cfg))]
+        _fill(self.modules, [[how[k], f"{m.base:#x}", _yn(m.in_load), _yn(m.in_init),
+                              _yn(m.in_mem), m.mapped_path or "—"] for m, k in hidden],
+              mono_cols=(1, 5))
+        self._set_tab(self.tab_modules, "Hidden DLLs", len(hidden))
 
         # Network
         conns = snap.connections_for(p.pid)

@@ -65,9 +65,10 @@ rules:
       # a stub table COM builds at runtime. Byte-identical across unrelated processes
       # on Windows 7 x64 (svchost, explorer, wmpnetwk in MemLabs Lab 1).
       "COM (ole32) jump-stub table": '^(41 ba (.. ){4}48 b8 (.. ){8}48 ff 20 90 ?){2}'
-      # An NT heap segment: signature 0xffeeffee at offset 0x10 (x64). A heap created
+      # An NT heap segment: signature 0xffeeffee at offset 0x10 on 64-bit Windows, 0x8 on
+      # 32-bit (seen on both in testing). A heap created
       # with HEAP_CREATE_ENABLE_EXECUTE is private and executable but holds data.
-      "Windows heap segment (signature 0xffeeffee)": '^(.. ){16}ee ff ee ff'
+      "Windows heap segment (signature 0xffeeffee)": '^(.. ){16}ee ff ee ff|^(.. ){8}ee ff ee ff'
 
   hollowed_process:
     enabled: true
@@ -171,6 +172,34 @@ rules:
                       wininit.exe, winlogon.exe, explorer.exe, spoolsv.exe,
                       taskhostw.exe, conhost.exe, dllhost.exe, rundll32.exe]
 
+  user_writable_path:
+    enabled: true
+    weight: 20
+    description: The program runs from a folder any user can write to (Desktop, Downloads,
+      AppData, Temp, Public, ProgramData, the Recycle Bin). Windows and installed software
+      live elsewhere; malware is dropped here because it needs no admin rights.
+    # Matched anywhere in the normalized, lower-case image path.
+    folders: ['\users\', '\programdata\', '\windows\temp\', '\$recycle.bin\',
+              '\perflogs\']
+    # Well-known programs that install per user (under AppData) by design.
+    allowed_names: [chrome.exe, teams.exe, ms-teams.exe, discord.exe, slack.exe, code.exe,
+                    onedrive.exe, spotify.exe, zoom.exe, update.exe, squirrel.exe,
+                    githubdesktop.exe, whatsapp.exe, telegram.exe, signal.exe, notion.exe,
+                    figma.exe, obsidian.exe, steam.exe, steamwebhelper.exe,
+                    # Memory capture tools: they took the image, so they are in nearly
+                    # every one (DumpIt.exe from Downloads in MemLabs Lab 1).
+                    dumpit.exe, winpmem.exe, go-winpmem.exe, winpmem_mini_x64.exe,
+                    winpmem_mini_x86.exe, ramcapture.exe, ramcapture64.exe,
+                    mrcv120.exe, ftk imager.exe]
+
+  double_extension:
+    enabled: true
+    weight: 20
+    description: The program's file name puts a document or data extension before the
+      real executable one (invoice.pdf.exe, photo.jpg .scr), a classic trick to make a
+      program look like a harmless file.
+    pattern: '\.(pdf|docx?|xlsx?|pptx?|txt|rtf|csv|jpe?g|png|gif|bmp|mp3|mp4|avi|zip|rar|7z|bin|dat|iso)\s*(\(\d+\))?\s*\.(exe|scr|com|pif|bat|cmd|vbs|js|jse|wsf|hta|cpl|msi)$'
+
   # --- Behavior --------------------------------------------------------------------
   suspicious_cmdline:
     enabled: true
@@ -185,6 +214,10 @@ rules:
       Invoke-Expression: '\biex\b|invoke-expression'
       base64 decoding: 'frombase64string'
       certutil download: 'certutil.*-urlcache'
+      # Ransomware preparing the system: no backups, no recovery, files writable.
+      shadow copy deletion: 'vssadmin(\.exe)?\s+delete\s+shadows|wmic(\.exe)?\s+shadowcopy\s+delete|wbadmin(\.exe)?\s+delete\s+(catalog|systemstatebackup)'
+      boot recovery disabled: 'bcdedit.*recoveryenabled\s+no|bcdedit.*bootstatuspolicy\s+ignoreallfailures'
+      everyone granted full access: 'icacls\s+\S+\s+/grant\s+everyone:f'
       regsvr32 remote scriptlet: 'regsvr32.*/i:\s*https?:'
       mshta remote script: 'mshta(\.exe)?\s+["'']?(https?:|javascript:|vbscript:)'
       rundll32 script: 'rundll32.*javascript:'
@@ -199,6 +232,18 @@ rules:
               msedge.exe, firefox.exe]
     children: [cmd.exe, powershell.exe, pwsh.exe, wscript.exe, cscript.exe, mshta.exe,
                rundll32.exe, regsvr32.exe, certutil.exe, bitsadmin.exe, wmic.exe]
+
+  suspicious_port:
+    enabled: true
+    weight: 25
+    description: The process listens on, or connects out to, a port that anonymizers or
+      attack frameworks use by default.
+    ports:
+      9050: Tor SOCKS proxy
+      9150: Tor Browser SOCKS proxy
+      9001: Tor relay
+      9030: Tor directory
+      4444: Metasploit default handler
 
   unexpected_network:
     enabled: true

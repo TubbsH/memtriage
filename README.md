@@ -141,6 +141,25 @@ clear cause, now fixed and covered by tests:
 Result: **1 of 48** flagged, LOW: the Windows Defender service host, which really does
 generate code at runtime.
 
+**WannaCry-infected Windows 7 (32-bit)** ([University of Zaragoza memory forensics
+course](https://webdiis.unizar.es/~ricardo/sbc-2022/malware-memory-forensics/), 1.1 GB).
+The first run **missed the ransomware entirely**: WannaCry doesn't inject code or hide,
+so none of the injection and tampering rules applied. What gave it away were simpler
+signals, now three new rules:
+
+| New rule | What it caught |
+|---|---|
+| `user_writable_path` | All four WannaCry processes run from the user's Desktop |
+| `double_extension` | The dropper is `ed01eb….bin (1).exe` |
+| `suspicious_port` | Its renamed Tor client `taskhsvc.exe` listens on 127.0.0.1:9050 (Tor SOCKS) |
+
+Result: the four malware processes are now the **top four** (taskhsvc 45, the dropper 40,
+both `@WanaDecryptor@` 20), above the only other hit (Defender's host, LOW). Re-checking
+Lab 1 with the new rules kept it at 1 of 48: the memory capture tool (`DumpIt.exe`, run
+from Downloads) is allowlisted, since it is in nearly every image.
+
+![memtriage on the WannaCry image: the renamed Tor client ranked first, with its Tor port as the top reason](docs/wannacry.png)
+
 ## Install (development)
 
 ```
