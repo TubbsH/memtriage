@@ -170,6 +170,8 @@ class MainWindow(QMainWindow):
         self._action(file, "Re-score with &default config", self.rescore_default,
                      needs_case=True)
         file.addSeparator()
+        self._action(file, "Export &report…", self.export_report, "Ctrl+P",
+                     needs_case=True)
         self._action(file, "&Export findings as CSV…", self.export_csv, "Ctrl+E",
                      needs_case=True)
         self._action(file, "Show case folder in &Explorer", self.show_in_explorer,
@@ -588,6 +590,42 @@ class MainWindow(QMainWindow):
         self.case_info.setText("")
 
     # --- misc actions ------------------------------------------------------------------
+    def export_report(self):
+        default = str(self.case.root / "report.html")
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Export case report", default,
+            "HTML report (*.html);;PDF report (*.pdf)")
+        if not path:
+            return
+        out = Path(path)
+        if "PDF" in (chosen or "") and out.suffix.lower() != ".pdf":
+            out = out.with_suffix(".pdf")
+        from memtriage.report import build_report
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            html_text = build_report(self.case)
+            if out.suffix.lower() == ".pdf":
+                from memtriage.report_pdf import html_to_pdf
+                html_to_pdf(html_text, out)
+            else:
+                out.write_text(html_text, encoding="utf-8")
+        except OSError as exc:
+            QGuiApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Export report", f"Could not write {out}:\n{exc}")
+            return
+        QGuiApplication.restoreOverrideCursor()
+        self.statusBar().showMessage(f"Report written to {out}")
+        answer = QMessageBox.question(self, "Report exported",
+                                      f"Report written to:\n{out}\n\nOpen it now?")
+        if answer == QMessageBox.StandardButton.Yes:
+            self._open_path(out)
+
+    def _open_path(self, path: Path):
+        if sys.platform == "win32":
+            os.startfile(str(path))
+        else:
+            subprocess.Popen(["xdg-open" if sys.platform != "darwin" else "open", str(path)])
+
     def export_csv(self):
         default = str(self.case.root / "findings.csv")
         path, _ = QFileDialog.getSaveFileName(self, "Export findings", default, "CSV (*.csv)")

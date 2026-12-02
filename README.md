@@ -53,6 +53,13 @@ memtriage-gui                 # from source; or: memtriage gui [CASE_FOLDER]
   region, hidden DLLs, network connections and child processes.
 - **Process tree**, **plugin status**, **re-score with your own `scoring.yaml`**, CSV export,
   recent cases, and drag-and-drop of an image or case folder onto the window.
+- **Case report** (File → Export report…, `Ctrl+P`): one self-contained HTML or PDF file to
+  hand over. It has a plain-language summary, the image and OS, plugin status and rules
+  that couldn't run, ranked findings, and a page per flagged process: every reason,
+  extracted files with SHA-256 and quarantine status, network, and Ghidra's API callers and
+  decompiled code. It ends with the indicators (hashes, Bitcoin and `.onion` addresses,
+  outside IPs, program paths) and the evidence-handling log. Text from the memory image is
+  always escaped, and the HTML loads and runs nothing.
 
 Text from the memory image is always shown as plain text: malware controls its own name
 and command line, so nothing from the image is ever interpreted as markup.
@@ -105,6 +112,7 @@ memtriage quarantine case/                # defang extracted files of high+ proc
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
 memtriage restore case/ --all             # turn quarantined files back into raw files
 memtriage delete case/ --quarantined      # permanently delete (asks; --yes to skip)
+memtriage report case/ -o report.pdf      # case report, .html or .pdf (--all, --analyst)
 memtriage default-config > my.yaml        # start a custom scoring config
 memtriage plugins                         # list the Volatility plugins it runs
 ```

@@ -395,3 +395,18 @@ def test_delete_flow(opened, monkeypatch, case_root):
     assert d.d_button.isHidden() and d.q_button.isHidden()
     assert "Region was not dumped" in d.hex_note.text()      # falls back to Volatility's bytes
     assert "deleted" in d.code.file_box.itemText(0)            # analysis still shown
+
+
+# --- report export ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("name,kind", [("r.html", "HTML report (*.html)"),
+                                       ("r.pdf", "PDF report (*.pdf)")])
+def test_export_report(opened, monkeypatch, tmp_path, name, kind):
+    from PySide6.QtWidgets import QMessageBox
+    out = tmp_path / name
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), kind))
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: QMessageBox.StandardButton.No)  # don't open it
+    opened.export_report()
+    data = out.read_bytes()
+    assert data.startswith(b"%PDF-") if name.endswith(".pdf") else b"Ranked findings" in data

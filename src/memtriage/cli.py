@@ -212,6 +212,24 @@ def cmd_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_report(args: argparse.Namespace) -> int:
+    from memtriage.report import build_report
+    loaded = _load_or_exit(args.case, _load_config_or_exit(args.config))
+    out = Path(args.output) if args.output else loaded.root / "report.html"
+    html_text = build_report(loaded, include_clean=args.all, analyst=args.analyst)
+    if out.suffix.lower() == ".pdf":
+        try:
+            from memtriage.report_pdf import html_to_pdf
+        except ImportError:
+            raise SystemExit('error: PDF output needs PySide6: pip install "memtriage[gui]" '
+                             "(or write .html and print it to PDF from a browser)")
+        html_to_pdf(html_text, out)
+    else:
+        out.write_text(html_text, encoding="utf-8")
+    print(f"Wrote {out}")
+    return 0
+
+
 def cmd_delete(args: argparse.Namespace) -> int:
     loaded = _load_or_exit(args.case)
     if args.quarantined:
@@ -378,6 +396,19 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pid", type=int, action="append", help="process to restore (repeatable)")
     p.add_argument("--all", action="store_true", help="restore everything")
     p.set_defaults(func=cmd_restore)
+
+    p = sub.add_parser(
+        "report", help="write a case report (HTML, or PDF with the [gui] extra)",
+        description="Write a self-contained case report: summary, ranked findings, every "
+                    "flagged process with its reasons, extracted files and Ghidra results, "
+                    "indicators, and the evidence-handling log.")
+    p.add_argument("case", help="case folder")
+    p.add_argument("-o", "--output",
+                   help="report file, .html or .pdf (default: CASE/report.html)")
+    p.add_argument("--all", action="store_true", help="also list unflagged processes")
+    p.add_argument("--analyst", help="name to show on the report")
+    p.add_argument("--config", help="scoring.yaml to score with")
+    p.set_defaults(func=cmd_report)
 
     p = sub.add_parser(
         "delete", help="permanently delete extracted files (raw or quarantined)",
