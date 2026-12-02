@@ -317,3 +317,17 @@ def test_extract_button_flow(opened, monkeypatch, case_root):
 def test_system_has_no_extract_button(opened):
     opened.view.select_pid(4)
     assert opened.view.detail.x_button.isHidden()
+
+
+# --- packaged-build self test ----------------------------------------------------------
+
+def test_self_test_mode(tmp_path, case_root):
+    import json as _json
+
+    from memtriage.gui import app as gui_app
+    report = tmp_path / "r.json"  # extraction reuses the Volatility the case was made with
+    assert gui_app.main(["--self-test", str(case_root), str(report), "4242"]) == 0
+    data = _json.loads(report.read_text())
+    assert data["opened"] and data["extract"]["ok"]
+    assert data["top_title"] == "scvhost.exe   PID 5555"
+    assert data["icon_sizes"] >= 4

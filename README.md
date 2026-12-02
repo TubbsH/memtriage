@@ -23,10 +23,25 @@ memory image ──► Volatility 3 plugins ──► case/raw/*.json
               case/findings.json ──► desktop app / CLI
 ```
 
+## Download (Windows)
+
+Get `memtriage-<version>-windows-x64.zip` from
+[Releases](https://github.com/TubbsH/memtriage/releases), unzip it anywhere, and run
+`memtriage.exe`. Nothing else to install: Python, Qt and Volatility 3 are bundled.
+`memtriage-cli.exe` in the same folder is the command line.
+
+Two things to know:
+
+- On the first analysis of each Windows version, Volatility downloads that version's
+  symbol files from Microsoft's symbol server, so it needs internet access once.
+- The images you analyze and the files memtriage extracts can contain live malware, and
+  antivirus may delete them. Keep cases in a folder excluded from scanning (ideally in a
+  VM), and use quarantine for what you keep.
+
 ## Desktop app
 
 ```
-memtriage-gui                 # or: memtriage gui [CASE_FOLDER]
+memtriage-gui                 # from source; or: memtriage gui [CASE_FOLDER]
 ```
 
 - **Analyze a memory image**: pick the image and where to save the case, choose plugins,
@@ -183,14 +198,33 @@ pip install -e .[dev,gui]
 pytest
 ```
 
+### Building the Windows release
+
+```
+.\packaging\build.ps1
+```
+
+PyInstaller builds `dist\memtriage\` (about 130 MB) and a zip (about 55 MB) from
+[`packaging/memtriage.spec`](packaging/memtriage.spec). It is a folder build: two
+executables share one runtime, the windowed app and `memtriage-cli.exe`, which also runs
+the bundled Volatility (`memtriage-cli.exe --volatility ...`). It starts faster and is far
+less likely to be flagged by antivirus than a single self-extracting exe. Pushing a tag
+like `v0.1.0` builds it on GitHub Actions and attaches the zip to a release
+([`release.yml`](.github/workflows/release.yml)).
+
+The build was verified by unzipping it into a fresh folder and analyzing MemLabs Lab 1 and
+the WannaCry image with the frozen executables only: same results as from source, and the
+windowed app ran Volatility through the bundled runner with no console window.
+
 ## Roadmap
 
 - [x] Project skeleton, Volatility runner, case folder
 - [x] Parse plugin output into a common model (processes, injected regions, modules, connections, hollowing, masquerading)
 - [x] Suspicion scoring engine with `scoring.yaml`
 - [x] Windows desktop app (PySide6)
-- [ ] Optional Ghidra (PyGhidra) stage for dumped regions
-- [ ] Docker image and first release
+- [x] Opt-in quarantine and executable extraction
+- [x] Standalone Windows build (PyInstaller) and release workflow
+- [ ] Optional Ghidra (PyGhidra) stage for extracted files
 
 ## License
 

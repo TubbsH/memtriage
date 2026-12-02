@@ -94,3 +94,14 @@ def test_hex_lines():
     assert lines[0].startswith("000000001000  4d 5a 90 00")
     assert lines[0].endswith("MZ..hello.......")
     assert lines[1].startswith("000000001010")
+
+
+def test_frozen_build_runs_bundled_volatility(monkeypatch, tmp_path):
+    import sys
+    gui = tmp_path / "memtriage.exe"
+    cli = tmp_path / "memtriage-cli.exe"
+    cli.write_bytes(b"")
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(gui))
+    assert resolve_vol_command() == [str(cli), "--volatility"]
+    assert resolve_vol_command("C:/tools/vol.exe") == ["C:/tools/vol.exe"]  # override wins

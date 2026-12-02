@@ -84,6 +84,11 @@ def resolve_vol_command(vol: str | None = None) -> list[str]:
         if vol.lower().endswith(".py"):
             return [_python(), vol]
         return [vol]
+    if getattr(sys, "frozen", False):
+        # Windows build: Volatility is bundled, run by the console executable (a windowed
+        # one has no stdout to send JSON through). See packaging/entry.py.
+        cli = Path(sys.executable).with_name("memtriage-cli.exe")
+        return [str(cli if cli.exists() else sys.executable), "--volatility"]
     here = Path(sys.executable).parent
     for name in ("vol.exe", "vol"):
         if (here / name).is_file():
