@@ -1,4 +1,9 @@
-"""Common data model shared by parsers, the scoring engine and the web UI."""
+"""Common data model shared by parsers, the scoring engine and the web UI.
+
+Parsers fill a ``Snapshot``: everything memtriage learned from one memory image, already
+normalized (ints are ints, absent values are ``None``) so later stages never touch raw
+Volatility rows.
+"""
 
 from __future__ import annotations
 
@@ -18,14 +23,175 @@ class Process:
     session_id: int | None = None
     wow64: bool | None = None
     cmdline: str | None = None
+    path: str | None = None  # executable path from the PEB (pstree "Path")
+    audit_path: str | None = None  # kernel's record of the image path (pstree "Audit")
     # Which plugins saw this process ("pslist", "psscan", ...). A process seen only by
     # psscan is unlinked from the active process list, a classic hiding signal.
     sources: set[str] = field(default_factory=set)
+
+    @property
+    def exited(self) -> bool:
+        return self.exit_time is not None
 
     def to_dict(self) -> dict:
         data = asdict(self)
         data["sources"] = sorted(self.sources)
         return data
+
+
+@dataclass
+class InjectedRegion:
+    """A malfind hit: private, executable memory not backed by a file on disk."""
+
+    pid: int
+    process: str
+    start: int
+    end: int
+    protection: str
+    tag: str | None = None
+    private: bool | None = None
+    commit_charge: int | None = None
+    notes: str | None = None  # "MZ header", "PE header", "Function prologue" or None
+    hexdump: str | None = None  # first bytes, space-separated hex
+    dump_file: str | None = None  # path relative to the case root, if dumped
+
+    @property
+    def size(self) -> int:
+        return self.end - self.start + 1
+
+    @property
+    def has_pe_header(self) -> bool:
+        return (self.notes or "").startswith("MZ") or (self.hexdump or "").startswith("4d 5a")
+
+
+@dataclass
+class Module:
+    """One ldrmodules row: a mapped image and whether each PEB loader list knows about it."""
+
+    pid: int
+    process: str
+    base: int
+    in_load: bool | None
+    in_init: bool | None
+    in_mem: bool | None
+    mapped_path: str | None
+
+    @property
+    def is_exe(self) -> bool:
+        return (self.mapped_path or "").lower().endswith(".exe")
+
+    @property
+    def unlinked(self) -> bool:
+        """Missing from the load or memory list. (InInit is legitimately False for the
+        process's own .exe, so it only counts for DLLs.)"""
+        if self.in_load is False or self.in_mem is False:
+            return True
+        return self.in_init is False and not self.is_exe
+
+
+@dataclass
+class Connection:
+    proto: str
+    local_addr: str | None
+    local_port: int | None
+    foreign_addr: str | None
+    foreign_port: int | None
+    state: str | None
+    pid: int | None
+    owner: str | None
+    created: str | None = None
+
+    @property
+    def is_external(self) -> bool:
+        """True when the remote end is a routable address (not local, private or unset)."""
+        addr = (self.foreign_addr or "").strip()
+        if addr in ("", "*", "0.0.0.0", "::", "::1") or addr.startswith("127."):
+            return False
+        if addr.startswith(("10.", "192.168.", "169.254.", "fe80", "fc", "fd")):
+            return False
+        if addr.startswith("172."):
+            try:
+                return not 16 <= int(addr.split(".")[1]) <= 31
+            except (IndexError, ValueError):
+                return True
+        return True
+
+
+@dataclass
+class HollowingNote:
+    """One hollowprocesses finding, e.g. PEB image base not matching the section base."""
+
+    pid: int
+    process: str
+    note: str
+
+
+@dataclass
+class Masquerade:
+    """pebmasquerade: the names a process gives for itself in the kernel and the PEB."""
+
+    pid: int
+    eprocess_name: str | None
+    audit_name: str | None
+    peb_path: str | None
+    path_spoofed: bool
+    cmdline_spoofed: bool
+
+
+@dataclass
+class Ghosting:
+    """processghosting: process image whose file is deleted or pending deletion."""
+
+    pid: int
+    process: str
+    base: int | None
+    file_object: int | None
+    delete_pending: bool
+    delete_on_close: bool
+    path: str | None
+
+
+@dataclass
+class Snapshot:
+    """Everything parsed from one case, grouped so scoring can look things up by PID."""
+
+    processes: dict[int, Process] = field(default_factory=dict)
+    regions: list[InjectedRegion] = field(default_factory=list)
+    modules: list[Module] = field(default_factory=list)
+    connections: list[Connection] = field(default_factory=list)
+    hollowing: list[HollowingNote] = field(default_factory=list)
+    masquerades: list[Masquerade] = field(default_factory=list)
+    ghosting: list[Ghosting] = field(default_factory=list)
+    # plugin key -> did it run successfully. Lets scoring tell "clean" from "not checked".
+    plugin_ok: dict[str, bool] = field(default_factory=dict)
+
+    def regions_for(self, pid: int) -> list[InjectedRegion]:
+        return [r for r in self.regions if r.pid == pid]
+
+    def modules_for(self, pid: int) -> list[Module]:
+        return [m for m in self.modules if m.pid == pid]
+
+    def connections_for(self, pid: int) -> list[Connection]:
+        return [c for c in self.connections if c.pid == pid]
+
+    def hollowing_for(self, pid: int) -> list[HollowingNote]:
+        return [h for h in self.hollowing if h.pid == pid]
+
+    def children_of(self, pid: int) -> list[Process]:
+        return [p for p in self.processes.values() if p.ppid == pid and p.pid != pid]
+
+    def to_dict(self) -> dict:
+        return {
+            "plugin_ok": self.plugin_ok,
+            "processes": [p.to_dict() for p in sorted(self.processes.values(),
+                                                      key=lambda p: p.pid)],
+            "regions": [asdict(r) for r in self.regions],
+            "modules": [asdict(m) for m in self.modules],
+            "connections": [asdict(c) for c in self.connections],
+            "hollowing": [asdict(h) for h in self.hollowing],
+            "masquerades": [asdict(m) for m in self.masquerades],
+            "ghosting": [asdict(g) for g in self.ghosting],
+        }
 
 
 @dataclass

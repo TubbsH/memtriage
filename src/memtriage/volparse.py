@@ -1,11 +1,29 @@
-"""Turn raw Volatility JSON rows into memtriage models."""
+"""Turn raw Volatility JSON rows (``case/raw/<key>.json``) into a ``Snapshot``.
+
+Each parser takes already-flattened rows and is tolerant: a row missing its required
+fields is skipped rather than aborting the whole case, because one odd row from a
+damaged image should not hide everything else.
+"""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from memtriage.models import Process
+from memtriage.models import (
+    Connection,
+    Ghosting,
+    HollowingNote,
+    InjectedRegion,
+    Masquerade,
+    Module,
+    Process,
+    Snapshot,
+)
+
+# Values Volatility prints for "no data" in string columns.
+_ABSENT = {"", "N/A", "-", "Disabled", "Error outputting to file"}
 
 
 def load_rows(path: Path) -> list[dict]:
@@ -16,7 +34,7 @@ def load_rows(path: Path) -> list[dict]:
     return list(flatten(rows))
 
 
-def flatten(rows: list[dict]):
+def flatten(rows: Iterable[dict]) -> Iterator[dict]:
     for row in rows:
         children = row.get("__children") or []
         yield {k: v for k, v in row.items() if k != "__children"}
@@ -24,51 +42,239 @@ def flatten(rows: list[dict]):
 
 
 def _int(value) -> int | None:
-    if value is None or value == "":
+    if value is None or isinstance(value, bool):
         return None
+    if isinstance(value, int):
+        return value
     try:
-        return int(value)
-    except (TypeError, ValueError):
+        text = str(value).strip()
+        return int(text, 16) if text.lower().startswith("0x") else int(text)
+    except ValueError:
         return None
 
 
-def _process_from_row(row: dict, source: str) -> Process:
+def _str(value) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return None if text in _ABSENT else text
+
+
+def _bool(value) -> bool | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value != 0
+    text = str(value).strip().lower()
+    if text in ("true", "1", "yes"):
+        return True
+    if text in ("false", "0", "no"):
+        return False
+    return None
+
+
+# --- processes -------------------------------------------------------------------------
+
+def _process_from_row(row: dict, source: str) -> Process | None:
+    pid = _int(row.get("PID"))
+    if pid is None:
+        return None
     return Process(
-        pid=int(row["PID"]),
+        pid=pid,
         ppid=_int(row.get("PPID")),
-        name=str(row.get("ImageFileName") or ""),
-        offset=_int(row.get("Offset(V)")),
-        create_time=row.get("CreateTime"),
-        exit_time=row.get("ExitTime"),
+        name=_str(row.get("ImageFileName")) or "",
+        offset=_int(row.get("Offset(V)", row.get("Offset(P)"))),
+        create_time=_str(row.get("CreateTime")),
+        exit_time=_str(row.get("ExitTime")),
         threads=_int(row.get("Threads")),
         handles=_int(row.get("Handles")),
         session_id=_int(row.get("SessionId")),
-        wow64=row.get("Wow64"),
+        wow64=_bool(row.get("Wow64")),
         sources={source},
     )
 
 
-def build_processes(raw_dir: Path) -> dict[int, Process]:
-    """Merge pslist, psscan and cmdline output into one process table keyed by PID.
+def parse_processes(pslist: Iterable[dict], psscan: Iterable[dict] = (),
+                    pstree: Iterable[dict] = (), cmdline: Iterable[dict] = ()
+                    ) -> dict[int, Process]:
+    """Merge the process plugins into one table keyed by PID.
 
-    pslist is authoritative for fields it reports; psscan adds processes that pslist
-    missed (hidden or already exited) and records that it saw the others too.
+    pslist is authoritative for the fields it reports; psscan adds processes pslist
+    missed (hidden or exited) and marks the ones it also saw; pstree contributes the
+    image path and audit path; cmdline fills the command line.
     """
     processes: dict[int, Process] = {}
-    for row in load_rows(raw_dir / "pslist.json"):
+    for row in pslist:
         proc = _process_from_row(row, "pslist")
-        processes[proc.pid] = proc
+        if proc:
+            processes[proc.pid] = proc
 
-    for row in load_rows(raw_dir / "psscan.json"):
-        pid = int(row["PID"])
-        if pid in processes:
-            processes[pid].sources.add("psscan")
+    for row in psscan:
+        proc = _process_from_row(row, "psscan")
+        if not proc:
+            continue
+        if proc.pid in processes:
+            processes[proc.pid].sources.add("psscan")
         else:
-            processes[pid] = _process_from_row(row, "psscan")
+            processes[proc.pid] = proc
 
-    for row in load_rows(raw_dir / "cmdline.json"):
+    for row in pstree:
         pid = _int(row.get("PID"))
-        if pid in processes and row.get("Args"):
-            processes[pid].cmdline = str(row["Args"])
+        proc = processes.get(pid)
+        if proc is None:
+            continue
+        proc.path = proc.path or _str(row.get("Path"))
+        proc.audit_path = proc.audit_path or _str(row.get("Audit"))
+        proc.cmdline = proc.cmdline or _str(row.get("Cmd"))
+
+    for row in cmdline:
+        proc = processes.get(_int(row.get("PID")))
+        args = _str(row.get("Args"))
+        if proc is not None and args:
+            proc.cmdline = args  # cmdline plugin wins over pstree's copy
 
     return processes
+
+
+# --- evidence plugins ------------------------------------------------------------------
+
+def parse_malfind(rows: Iterable[dict], case_root: Path | None = None) -> list[InjectedRegion]:
+    regions = []
+    for row in rows:
+        pid, start, end = _int(row.get("PID")), _int(row.get("Start VPN")), _int(row.get("End VPN"))
+        if pid is None or start is None or end is None:
+            continue
+        dump = _str(row.get("File output"))
+        dump_rel = None
+        if dump:
+            candidate = f"dumps/{Path(dump).name}"
+            if case_root is None or (case_root / candidate).exists():
+                dump_rel = candidate
+        hexdump = _str(row.get("Hexdump"))
+        regions.append(InjectedRegion(
+            pid=pid,
+            process=_str(row.get("Process")) or "",
+            start=start,
+            end=end,
+            protection=_str(row.get("Protection")) or "",
+            tag=_str(row.get("Tag")),
+            private=_bool(row.get("PrivateMemory")),
+            commit_charge=_int(row.get("CommitCharge")),
+            notes=_str(row.get("Notes")),
+            hexdump=hexdump[:191] if hexdump else None,  # first 64 bytes is plenty
+            dump_file=dump_rel,
+        ))
+    return regions
+
+
+def parse_ldrmodules(rows: Iterable[dict]) -> list[Module]:
+    modules = []
+    for row in rows:
+        pid, base = _int(row.get("Pid", row.get("PID"))), _int(row.get("Base"))
+        if pid is None or base is None:
+            continue
+        modules.append(Module(
+            pid=pid,
+            process=_str(row.get("Process")) or "",
+            base=base,
+            in_load=_bool(row.get("InLoad")),
+            in_init=_bool(row.get("InInit")),
+            in_mem=_bool(row.get("InMem")),
+            mapped_path=_str(row.get("MappedPath")),
+        ))
+    return modules
+
+
+def parse_netscan(rows: Iterable[dict]) -> list[Connection]:
+    conns = []
+    for row in rows:
+        proto = _str(row.get("Proto"))
+        if not proto:
+            continue
+        conns.append(Connection(
+            proto=proto,
+            local_addr=_str(row.get("LocalAddr")),
+            local_port=_int(row.get("LocalPort")),
+            foreign_addr=_str(row.get("ForeignAddr")),
+            foreign_port=_int(row.get("ForeignPort")),
+            state=_str(row.get("State")),
+            pid=_int(row.get("PID")),
+            owner=_str(row.get("Owner")),
+            created=_str(row.get("Created")),
+        ))
+    return conns
+
+
+def parse_hollowprocesses(rows: Iterable[dict]) -> list[HollowingNote]:
+    notes = []
+    for row in rows:
+        pid, note = _int(row.get("PID")), _str(row.get("Notes"))
+        if pid is None or not note:
+            continue
+        notes.append(HollowingNote(pid=pid, process=_str(row.get("Process")) or "", note=note))
+    return notes
+
+
+def parse_pebmasquerade(rows: Iterable[dict]) -> list[Masquerade]:
+    out = []
+    for row in rows:
+        pid = _int(row.get("PID"))
+        if pid is None:
+            continue
+        out.append(Masquerade(
+            pid=pid,
+            eprocess_name=_str(row.get("EPROCESS_ImageFileName")),
+            audit_name=_str(row.get("EPROCESS_SeAudit_ImageFileName")),
+            peb_path=_str(row.get("PEB_ImageFilePath")),
+            path_spoofed=bool(_bool(row.get("PEB_ImageFilePath_Spoofed"))),
+            cmdline_spoofed=bool(_bool(row.get("PEB_CommandLine_Spoofed"))),
+        ))
+    return out
+
+
+def parse_processghosting(rows: Iterable[dict]) -> list[Ghosting]:
+    out = []
+    for row in rows:
+        pid = _int(row.get("PID"))
+        if pid is None:
+            continue
+        out.append(Ghosting(
+            pid=pid,
+            process=_str(row.get("Process")) or "",
+            base=_int(row.get("Base")),
+            file_object=_int(row.get("FILE_OBJECT")),
+            delete_pending=bool(_bool(row.get("DeletePending"))),
+            delete_on_close=bool(_bool(row.get("DeleteOnClose"))),
+            path=_str(row.get("Path")),
+        ))
+    return out
+
+
+# --- whole case ------------------------------------------------------------------------
+
+def build_processes(raw_dir: Path) -> dict[int, Process]:
+    return parse_processes(
+        load_rows(raw_dir / "pslist.json"),
+        load_rows(raw_dir / "psscan.json"),
+        load_rows(raw_dir / "pstree.json"),
+        load_rows(raw_dir / "cmdline.json"),
+    )
+
+
+def build_snapshot(case_root: Path, plugin_ok: dict[str, bool] | None = None) -> Snapshot:
+    """Parse every plugin output in ``case_root/raw`` into one ``Snapshot``."""
+    raw = Path(case_root) / "raw"
+    if plugin_ok is None:
+        plugin_ok = {p.stem: True for p in raw.glob("*.json")}
+    return Snapshot(
+        processes=build_processes(raw),
+        regions=parse_malfind(load_rows(raw / "malfind.json"), case_root=Path(case_root)),
+        modules=parse_ldrmodules(load_rows(raw / "ldrmodules.json")),
+        connections=parse_netscan(load_rows(raw / "netscan.json")),
+        hollowing=parse_hollowprocesses(load_rows(raw / "hollowprocesses.json")),
+        masquerades=parse_pebmasquerade(load_rows(raw / "pebmasquerade.json")),
+        ghosting=parse_processghosting(load_rows(raw / "processghosting.json")),
+        plugin_ok=plugin_ok,
+    )

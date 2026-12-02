@@ -32,10 +32,14 @@ DEFAULT_PLUGINS: tuple[PluginSpec, ...] = (
     PluginSpec("windows.psscan", "psscan"),
     PluginSpec("windows.pstree", "pstree"),
     PluginSpec("windows.cmdline", "cmdline"),
-    PluginSpec("windows.ldrmodules", "ldrmodules"),
-    PluginSpec("windows.malfind", "malfind", args=("--dump",), dumps=True),
-    PluginSpec("windows.hollowprocesses", "hollowprocesses"),
     PluginSpec("windows.netscan", "netscan"),
+    # Detection plugins live under windows.malware.* in current Volatility 3; the old
+    # top-level names (windows.malfind, ...) are deprecated aliases due for removal.
+    PluginSpec("windows.malware.ldrmodules", "ldrmodules"),
+    PluginSpec("windows.malware.malfind", "malfind", args=("--dump",), dumps=True),
+    PluginSpec("windows.malware.hollowprocesses", "hollowprocesses"),
+    PluginSpec("windows.malware.pebmasquerade", "pebmasquerade"),
+    PluginSpec("windows.malware.processghosting", "processghosting"),
 )
 
 

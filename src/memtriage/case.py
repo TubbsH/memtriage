@@ -7,7 +7,7 @@ Layout::
       raw/<key>.json     unmodified Volatility JSON output
       dumps/             regions dumped by plugins such as malfind --dump
       logs/              plugin stderr
-      processes.json     merged process table
+      snapshot.json      everything parsed into memtriage's model (memtriage parse)
 """
 
 from __future__ import annotations

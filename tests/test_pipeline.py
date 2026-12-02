@@ -41,12 +41,12 @@ def test_run_plugin_success(tmp_path, image):
 
 
 def test_run_plugin_failure_is_recorded(tmp_path, image):
-    result = run_plugin(PluginSpec("windows.netscan", "netscan"), image, tmp_path / "raw",
-                        tmp_path / "dumps", tmp_path / "logs",
+    spec = PluginSpec("windows.malware.processghosting", "processghosting")
+    result = run_plugin(spec, image, tmp_path / "raw", tmp_path / "dumps", tmp_path / "logs",
                         resolve_vol_command(FAKEVOL), case_root=tmp_path)
     assert not result.ok
     assert "Unsatisfied requirement" in result.error
-    assert (tmp_path / "logs/netscan.stderr.txt").exists()
+    assert (tmp_path / "logs/processghosting.stderr.txt").exists()
 
 
 def test_analyze_end_to_end(tmp_path, image, capsys):
@@ -56,16 +56,30 @@ def test_analyze_end_to_end(tmp_path, image, capsys):
 
     manifest = json.loads((case / "manifest.json").read_text())
     status = {p["key"]: p["ok"] for p in manifest["plugins"]}
-    assert status["pslist"] and status["psscan"] and status["malfind"]
-    assert not status["netscan"]  # no fixture: must fail without stopping the run
+    # processghosting has no fixture: it must fail without stopping the run
+    assert [k for k, ok in status.items() if not ok] == ["processghosting"]
 
     assert list((case / "dumps").glob("*.dmp")), "malfind --dump should write regions"
 
-    procs = {p["pid"]: p for p in json.loads((case / "processes.json").read_text())}
+    snap = json.loads((case / "snapshot.json").read_text())
+    assert snap["plugin_ok"]["processghosting"] is False
+    procs = {p["pid"]: p for p in snap["processes"]}
     assert procs[5555]["sources"] == ["psscan"]           # hidden from pslist
     assert procs[900]["sources"] == ["pslist", "psscan"]
     assert "-enc" in procs[4242]["cmdline"]
-    assert "1 seen only by psscan" in capsys.readouterr().out
+    region = next(r for r in snap["regions"] if r["pid"] == 4242)
+    assert region["dump_file"] == "dumps/pid.4242.vad.0x1f0000-0x1fffff.dmp"
+    out = capsys.readouterr().out
+    assert "1 seen only by psscan" in out and "1 external connections of 3" in out
+
+
+def test_parse_command_rebuilds_snapshot(tmp_path, image):
+    case = tmp_path / "case"
+    main(["analyze", str(image), "-o", str(case), "--vol", FAKEVOL])
+    (case / "snapshot.json").unlink()
+    assert main(["parse", str(case)]) == 0
+    assert (case / "snapshot.json").exists()
+    assert main(["parse", str(tmp_path / "missing")]) == 2
 
 
 def test_analyze_refuses_to_overwrite(tmp_path, image):

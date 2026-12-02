@@ -8,7 +8,7 @@ from pathlib import Path
 
 from memtriage import __version__
 from memtriage.case import Case
-from memtriage.volparse import build_processes
+from memtriage.volparse import build_snapshot
 from memtriage.volrunner import DEFAULT_PLUGINS, resolve_vol_command, run_plugin
 
 
@@ -58,13 +58,37 @@ def cmd_analyze(args: argparse.Namespace) -> int:
             failures += 1
             print(f"FAIL  {result.error}")
 
-    processes = build_processes(case.raw_dir)
-    case.write_json("processes.json",
-                    [p.to_dict() for p in sorted(processes.values(), key=lambda p: p.pid)])
-    hidden = [p for p in processes.values() if p.sources == {"psscan"}]
-    print(f"\n{len(processes)} processes ({len(hidden)} seen only by psscan). "
-          f"{len(plugins) - failures}/{len(plugins)} plugins succeeded.")
+    print(f"\n{len(plugins) - failures}/{len(plugins)} plugins succeeded.")
+    _parse_case(case)
     return 1 if failures == len(plugins) else 0
+
+
+def _parse_case(case: Case) -> None:
+    manifest = case.read_manifest()
+    plugin_ok = {p["key"]: p["ok"] for p in manifest.get("plugins", [])}
+    snap = build_snapshot(case.root, plugin_ok=plugin_ok)
+    case.write_json("snapshot.json", snap.to_dict())
+
+    hidden = sum(1 for p in snap.processes.values() if p.sources == {"psscan"})
+    unlinked = sum(1 for m in snap.modules if m.unlinked)
+    external = sum(1 for c in snap.connections if c.is_external)
+    print(f"Parsed into {case.root / 'snapshot.json'}:")
+    print(f"  {len(snap.processes):>5} processes ({hidden} seen only by psscan)")
+    print(f"  {len(snap.regions):>5} injected-code regions (malfind)")
+    print(f"  {len(snap.hollowing):>5} hollowing notes")
+    print(f"  {len(snap.masquerades):>5} PEB masquerade rows")
+    print(f"  {len(snap.ghosting):>5} ghosting rows")
+    print(f"  {unlinked:>5} unlinked modules of {len(snap.modules)}")
+    print(f"  {external:>5} external connections of {len(snap.connections)}")
+
+
+def cmd_parse(args: argparse.Namespace) -> int:
+    case = Case(Path(args.case))
+    if not case.exists():
+        print(f"error: no case at {case.root} (missing manifest.json)", file=sys.stderr)
+        return 2
+    _parse_case(case)
+    return 0
 
 
 def cmd_plugins(_args: argparse.Namespace) -> int:
@@ -92,6 +116,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--timeout", type=float, default=None, help="per-plugin timeout in seconds")
     p.add_argument("--force", action="store_true", help="overwrite an existing case folder")
     p.set_defaults(func=cmd_analyze)
+
+    p = sub.add_parser("parse", help="re-parse a case's saved plugin output (no Volatility run)")
+    p.add_argument("case", help="case folder")
+    p.set_defaults(func=cmd_parse)
 
     p = sub.add_parser("plugins", help="list the Volatility plugins memtriage runs")
     p.set_defaults(func=cmd_plugins)

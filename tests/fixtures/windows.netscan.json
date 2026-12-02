@@ -1,0 +1,5 @@
+[
+ {"Offset": 1, "Proto": "TCPv4", "LocalAddr": "10.0.0.5", "LocalPort": 49712, "ForeignAddr": "185.220.101.4", "ForeignPort": 443, "State": "ESTABLISHED", "PID": 4242, "Owner": "powershell.exe", "Created": "2026-11-30T09:15:50+00:00", "__children": []},
+ {"Offset": 2, "Proto": "TCPv4", "LocalAddr": "0.0.0.0", "LocalPort": 135, "ForeignAddr": "0.0.0.0", "ForeignPort": 0, "State": "LISTENING", "PID": 900, "Owner": "lsass.exe", "Created": null, "__children": []},
+ {"Offset": 3, "Proto": "TCPv4", "LocalAddr": "10.0.0.5", "LocalPort": 49800, "ForeignAddr": "172.20.1.1", "ForeignPort": 445, "State": "ESTABLISHED", "PID": 4, "Owner": "System", "Created": null, "__children": []}
+]

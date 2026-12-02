@@ -24,7 +24,8 @@ memory image ──► Volatility 3 plugins ──► case/raw/*.json
 ## Usage
 
 ```
-memtriage analyze image.raw -o case/      # run plugins, save results to a case folder
+memtriage analyze image.raw -o case/      # run plugins, save + parse results into a case folder
+memtriage parse case/                     # re-parse saved output without re-running Volatility
 memtriage serve case/                     # browse ranked findings (coming soon)
 ```
 
@@ -40,7 +41,7 @@ pytest
 ## Roadmap
 
 - [x] Project skeleton, Volatility runner, case folder
-- [ ] Parse plugin output into a common process model
+- [x] Parse plugin output into a common model (processes, injected regions, modules, connections, hollowing, masquerading)
 - [ ] Suspicion scoring engine with `scoring.yaml`
 - [ ] Local web UI
 - [ ] Optional Ghidra (PyGhidra) stage for dumped regions
