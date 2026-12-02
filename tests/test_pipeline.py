@@ -79,7 +79,7 @@ def test_parse_command_rebuilds_snapshot(tmp_path, image):
     (case / "snapshot.json").unlink()
     assert main(["parse", str(case)]) == 0
     assert (case / "snapshot.json").exists()
-    with pytest.raises(SystemExit, match="no case"):
+    with pytest.raises(SystemExit, match="No memtriage case"):
         main(["parse", str(tmp_path / "missing")])
 
 

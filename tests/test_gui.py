@@ -1,0 +1,229 @@
+"""Desktop app tests. They run headless (QT_QPA_PLATFORM=offscreen, set in conftest)."""
+
+import csv
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("PySide6")
+pytest.importorskip("pytestqt")
+
+from PySide6.QtCore import QSettings, Qt
+from PySide6.QtWidgets import QFileDialog
+
+from memtriage.gui.analysis import AnalysisRequest, AnalyzeDialog, ProgressDialog
+from memtriage.gui.findings_model import FindingsFilter, FindingsModel
+from memtriage.gui.main_window import MainWindow
+from memtriage.pipeline import load_case, run_analysis
+from memtriage.scoring import load_config
+from memtriage.volrunner import DEFAULT_PLUGINS
+
+FAKEVOL = str(Path(__file__).parent / "fakevol.py")
+
+
+@pytest.fixture
+def image(tmp_path):
+    img = tmp_path / "mem.raw"
+    img.write_bytes(b"\0" * 64)
+    return img
+
+
+@pytest.fixture
+def case_root(tmp_path, image):
+    run_analysis(image, tmp_path / "case", vol=FAKEVOL)
+    return tmp_path / "case"
+
+
+@pytest.fixture
+def window(qtbot, tmp_path):
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    w = MainWindow(settings)
+    qtbot.addWidget(w)
+    return w
+
+
+@pytest.fixture
+def opened(window, case_root):
+    assert window.open_case(case_root)
+    return window
+
+
+def visible_pids(view):
+    return [view.proxy.index(r, 0).data(Qt.ItemDataRole.UserRole + 2).process.pid
+            for r in range(view.proxy.rowCount())]
+
+
+# --- model -----------------------------------------------------------------------------
+
+def test_filter_hides_clean_and_filters(case_root):
+    loaded = load_case(case_root)
+    model = FindingsModel(loaded.scores.findings, loaded.config)
+    proxy = FindingsFilter()
+    proxy.setSourceModel(model)
+    assert model.rowCount() == 7 and proxy.rowCount() == 3  # only flagged by default
+    proxy.set_show_clean(True)
+    assert proxy.rowCount() == 7
+    proxy.set_severity("critical")
+    assert proxy.rowCount() == 2
+    proxy.set_text("encoded")
+    assert proxy.rowCount() == 1
+
+
+# --- main window -----------------------------------------------------------------------
+
+def test_start_page_then_case(window, case_root):
+    assert window.stack.currentWidget() is window.start
+    assert window.open_case(case_root)
+    assert window.stack.currentWidget() is window.view
+    assert window.windowTitle() == "mem.raw — memtriage"
+    assert window.start.recent.count() == 1  # remembered
+
+
+def test_open_non_case_warns(window, tmp_path, monkeypatch):
+    warned = []
+    monkeypatch.setattr("memtriage.gui.main_window.QMessageBox.warning",
+                        lambda *a, **k: warned.append(a))
+    assert not window.open_case(tmp_path)
+    assert warned
+
+
+def test_top_finding_selected_with_reasons(opened):
+    view = opened.view
+    assert visible_pids(view) == [5555, 4242, 900]
+    d = view.detail
+    assert d.title.text() == "scvhost.exe   PID 5555"
+    assert d.score_label.text() == "100" and d.badge.text() == "CRITICAL"
+    assert d.signals.topLevelItemCount() == 4
+    assert "Not checked" in view.skipped.text() and not view.skipped.isHidden()
+
+
+def test_detail_tabs_for_powershell(opened):
+    view = opened.view
+    assert view.select_pid(4242)
+    d = view.detail
+    assert d.tabs.tabText(d.tab_memory) == "Memory (1)"
+    assert "4d 5a 90 00" in d.hex.toPlainText()
+    assert "pid.4242" in d.hex_note.text()
+    assert d.modules.rowCount() == 1 and "evil.dll" in d.modules.item(0, 4).text()
+    assert d.network.item(0, 2).text() == "185.220.101.4:443"
+    assert "-enc" in d.facts["cmdline"].text()
+    assert 'href="3120"' in d.lineage.text()  # parent chain links to explorer
+    # the hidden scvhost.exe (seen only by psscan) was started by this powershell
+    assert d.children.count() == 1 and "scvhost.exe" in d.children.item(0).text()
+
+
+def test_multiplier_shown_for_lsass(opened):
+    opened.view.select_pid(900)
+    item = opened.view.detail.signals.topLevelItem(0)
+    assert item.text(0) == "+45  (15×3)"
+    assert "Region was not dumped" in opened.view.detail.hex_note.text()
+
+
+def test_selecting_hidden_clean_process_clears_filters(opened):
+    view = opened.view
+    view.sev_buttons["critical"].setChecked(True)
+    assert visible_pids(view) == [5555, 4242]
+    assert view.select_pid(612)  # smss: clean, so normally hidden
+    assert view.show_clean.isChecked() and view.detail.title.text().startswith("smss.exe")
+
+
+def test_navigate_to_parent(opened):
+    opened.view.select_pid(4242)
+    opened.view.detail.navigate.emit(3120)
+    assert opened.view.current_pid() == 3120
+
+
+def test_process_tree(opened):
+    tree = opened.view.tree
+    pids = {}
+
+    def walk(item, depth):
+        pids[int(item.text(1))] = depth
+        for i in range(item.childCount()):
+            walk(item.child(i), depth + 1)
+
+    for i in range(tree.topLevelItemCount()):
+        walk(tree.topLevelItem(i), 0)
+    assert pids[3120] == 0 and pids[4242] == 1  # powershell nested under explorer
+    assert len(pids) == 7
+
+
+def test_memory_text_is_never_rendered_as_html(window, case_root):
+    """Names and command lines come from a hostile memory image."""
+    import json
+    raw = case_root / "raw" / "pslist.json"
+    rows = json.loads(raw.read_text())
+    rows[-1]["ImageFileName"] = "<b>x</b><img src=a>"
+    raw.write_text(json.dumps(rows))
+    window.open_case(case_root)
+    window.view.select_pid(4242)
+    d = window.view.detail
+    assert d.title.textFormat() == Qt.TextFormat.PlainText
+    assert d.title.text().startswith("<b>x</b><img src=a>")
+    window.view.select_pid(5555)  # child of 4242: its lineage shows the hostile name
+    assert "&lt;b&gt;x&lt;/b&gt;&lt;img src=a&gt;" in d.lineage.text()
+    assert "<img" not in d.lineage.text()
+
+
+def test_rescore_with_config(opened, tmp_path, monkeypatch):
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("rules:\n  suspicious_cmdline: {enabled: false}\n")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(cfg), ""))
+    opened.rescore_with_config()
+    opened.view.select_pid(4242)
+    rules = {opened.view.detail.signals.topLevelItem(i).text(2)
+             for i in range(opened.view.detail.signals.topLevelItemCount())}
+    assert "suspicious_cmdline" not in rules
+    assert "c.yaml" in opened.case_info.text()
+
+
+def test_export_csv(opened, tmp_path, monkeypatch):
+    out = tmp_path / "f.csv"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    opened.export_csv()
+    rows = list(csv.DictReader(out.open(encoding="utf-8")))
+    assert rows[0]["process"] == "scvhost.exe" and rows[0]["score"] == "100"
+    assert {r["pid"] for r in rows} >= {"5555", "4242", "612"}  # clean ones included
+
+
+def test_close_case(opened):
+    opened.close_case()
+    assert opened.stack.currentWidget() is opened.start
+    assert opened.windowTitle() == "memtriage"
+
+
+# --- analysis dialogs ------------------------------------------------------------------
+
+def test_analyze_dialog_suggests_case_folder(qtbot, image):
+    dialog = AnalyzeDialog(image=image)
+    qtbot.addWidget(dialog)
+    assert dialog.case_edit.text() == str(image.with_name("mem_memtriage"))
+    assert dialog.plugin_list.count() == len(DEFAULT_PLUGINS)
+    assert dialog.start_btn.isEnabled()
+
+
+def test_progress_dialog_runs_analysis(qtbot, image, tmp_path):
+    request = AnalysisRequest(image=image, case_root=tmp_path / "c", plugins=list(DEFAULT_PLUGINS),
+                              vol=FAKEVOL, config=load_config())
+    dialog = ProgressDialog(request)
+    qtbot.addWidget(dialog)
+    qtbot.waitUntil(lambda: dialog.outcome is not None, timeout=60000)
+    assert dialog.outcome.loaded is not None
+    assert dialog.bar.value() == len(DEFAULT_PLUGINS)
+    texts = [dialog.list.item(i).text() for i in range(dialog.list.count())]
+    assert texts[1].startswith("✓  windows.pslist") and "6 rows" in texts[1]
+    assert texts[-1].startswith("✗  windows.malware.processghosting")
+
+
+def test_progress_dialog_cancel(qtbot, image, tmp_path):
+    from memtriage.volrunner import PluginSpec
+    request = AnalysisRequest(image=image, case_root=tmp_path / "c",
+                              plugins=[DEFAULT_PLUGINS[1], PluginSpec("windows.slow", "slow")],
+                              vol=FAKEVOL, config=load_config())
+    dialog = ProgressDialog(request)
+    qtbot.addWidget(dialog)
+    qtbot.waitUntil(lambda: "slow" in dialog.status.text(), timeout=30000)
+    dialog.cancel_btn.click()
+    qtbot.waitUntil(lambda: dialog.outcome is not None, timeout=15000)
+    assert dialog.outcome.cancelled
+    assert dialog.cancel_btn.text() == "Close"

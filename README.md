@@ -8,6 +8,8 @@ every process by a suspicion score where each point comes with a plain-English r
 
 > Status: early development (v0.1 in progress). See the [roadmap](#roadmap).
 
+![memtriage desktop app: ranked processes with the reasons and evidence for each score](docs/screenshot.png)
+
 ## How it works
 
 ```
@@ -18,33 +20,38 @@ memory image ──► Volatility 3 plugins ──► case/raw/*.json
                     scoring engine (scoring.yaml) ◄─────┘
                          │
                          ▼
-              case/findings.json ──► local web UI
+              case/findings.json ──► desktop app / CLI
 ```
 
-## Usage
+## Desktop app
+
+```
+memtriage-gui                 # or: memtriage gui [CASE_FOLDER]
+```
+
+- **Analyze a memory image**: pick the image and where to save the case, choose plugins,
+  and watch each Volatility plugin run with a progress bar. Cancel stops the current
+  plugin right away, and you can still open whatever finished.
+- **Findings**: every process ranked by score. Click a severity to filter, search by name,
+  PID or reason (`Ctrl+F`), and see which rules could not run because a plugin failed.
+- **Process detail**: every signal with its weight (and the multiplier, for sensitive
+  processes) and its evidence, the clickable parent chain, a hex view of each injected
+  region, hidden DLLs, network connections and child processes.
+- **Process tree**, **plugin status**, **re-score with your own `scoring.yaml`**, CSV export,
+  recent cases, and drag-and-drop of an image or case folder onto the window.
+
+Text from the memory image is always shown as plain text: malware controls its own name
+and command line, so nothing from the image is ever interpreted as markup.
+
+## Command line
 
 ```
 memtriage analyze image.raw -o case/      # run plugins, parse and score into a case folder
 memtriage score case/ --config my.yaml    # re-score with your own weights (no Volatility run)
 memtriage parse case/                     # re-parse saved plugin output
 memtriage default-config > my.yaml        # start a custom scoring config
-memtriage serve case/ --open              # browse findings at http://localhost:8000
+memtriage plugins                         # list the Volatility plugins it runs
 ```
-
-### Web UI
-
-`memtriage serve` opens a read-only local site over the case folder:
-
-- **Findings**: every process ranked by score, with its top reasons. Filter by severity,
-  search by name, PID or reason (press `/`), and see which plugins failed.
-- **Process page**: every signal with its weight and evidence, the parent chain, children,
-  a hex view of each injected region, hidden DLLs and network connections.
-- **Process tree**: the full tree with flagged processes marked.
-- **JSON API**: `/api/findings`, `/api/snapshot`, `/api/manifest`, `/api/process/{pid}`.
-
-It listens on `127.0.0.1` only by default. Text from the memory image is always escaped,
-since malware controls its own command lines and names. Re-running `memtriage score` shows
-up on the next refresh.
 
 Example output:
 
@@ -96,7 +103,7 @@ credentials) scores 45. The list, the rules and the multiplier are all in `scori
 ```
 py -3.12 -m venv .venv
 .venv\Scripts\activate
-pip install -e .[dev]
+pip install -e .[dev,gui]
 pytest
 ```
 
@@ -105,7 +112,7 @@ pytest
 - [x] Project skeleton, Volatility runner, case folder
 - [x] Parse plugin output into a common model (processes, injected regions, modules, connections, hollowing, masquerading)
 - [x] Suspicion scoring engine with `scoring.yaml`
-- [x] Local web UI
+- [x] Windows desktop app (PySide6)
 - [ ] Optional Ghidra (PyGhidra) stage for dumped regions
 - [ ] Docker image and first release
 

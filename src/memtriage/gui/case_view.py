@@ -1,0 +1,301 @@
+"""The view of one open case: severity summary, ranked findings with the detail panel,
+the process tree, and plugin status."""
+
+from __future__ import annotations
+
+from PySide6.QtCore import QItemSelectionModel, Qt, Signal
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QHBoxLayout,
+    QHeaderView,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QSplitter,
+    QTableView,
+    QTableWidget,
+    QTableWidgetItem,
+    QTabWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+
+from memtriage.gui.findings_model import FINDING_ROLE, FindingsFilter, FindingsModel
+from memtriage.gui.process_detail import ProcessDetail
+from memtriage.gui.theme import SEVERITY_COLORS, mono_font, plain_label, severity_color
+from memtriage.pipeline import LoadedCase
+from memtriage.scoring import severity
+
+
+class SeverityButton(QPushButton):
+    def __init__(self, sev: str, parent=None):
+        super().__init__(parent)
+        self.sev = sev
+        self.setCheckable(True)
+        self.setMinimumWidth(110)
+        color = SEVERITY_COLORS[sev]
+        self.setStyleSheet(
+            f"QPushButton {{ border: 1px solid palette(mid); border-left: 4px solid {color};"
+            f" border-radius: 6px; padding: 6px 12px; text-align: left; }}"
+            f"QPushButton:checked {{ border: 2px solid {color}; border-left: 4px solid {color};"
+            f" }}")
+
+    def set_count(self, n: int):
+        self.setText(f"{n}  {self.sev}")
+        self.setToolTip(f"Show only {self.sev} processes (click again to show all)")
+
+
+class CaseView(QWidget):
+    status_message = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.case: LoadedCase | None = None
+
+        # summary bar
+        self.sev_buttons = {s: SeverityButton(s) for s in ("critical", "high", "medium", "low")}
+        summary = QHBoxLayout()
+        for btn in self.sev_buttons.values():
+            btn.toggled.connect(lambda on, b=btn: self._severity_toggled(b, on))
+            summary.addWidget(btn)
+        self.totals = QLabel()
+        summary.addSpacing(12)
+        summary.addWidget(self.totals)
+        summary.addStretch(1)
+        self.skipped = QLabel()
+        self.skipped.setWordWrap(True)
+        self.skipped.setStyleSheet(f"QLabel {{ border: 1px solid {SEVERITY_COLORS['medium']};"
+                                   f" border-left-width: 4px; border-radius: 6px;"
+                                   f" padding: 6px 10px; }}")
+
+        # findings tab
+        self.model = FindingsModel()
+        self.proxy = FindingsFilter()
+        self.proxy.setSourceModel(self.model)
+        self.table = QTableView()
+        self.table.setModel(self.proxy)
+        self.table.setSortingEnabled(True)
+        self.table.sortByColumn(0, Qt.SortOrder.DescendingOrder)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setWordWrap(False)
+        header = self.table.horizontalHeader()
+        header.setStretchLastSection(True)
+        for col in range(6):
+            header.setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.selectionModel().currentRowChanged.connect(self._row_changed)
+
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("Filter by name, PID or reason   (Ctrl+F)")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(self.proxy.set_text)
+        self.show_clean = QCheckBox("Show unflagged")
+        self.show_clean.toggled.connect(self.proxy.set_show_clean)
+        self.empty_note = plain_label("No processes match the current filter.")
+        self.empty_note.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.empty_note.hide()
+        for signal in (self.proxy.rowsInserted, self.proxy.rowsRemoved, self.proxy.modelReset,
+                       self.proxy.layoutChanged):
+            signal.connect(self._update_empty)
+
+        left = QWidget()
+        left_lay = QVBoxLayout(left)
+        left_lay.setContentsMargins(0, 0, 0, 0)
+        tools = QHBoxLayout()
+        tools.addWidget(self.search, 1)
+        tools.addWidget(self.show_clean)
+        left_lay.addLayout(tools)
+        left_lay.addWidget(self.table, 1)
+        left_lay.addWidget(self.empty_note)
+
+        self.detail = ProcessDetail()
+        self.detail.navigate.connect(self.select_pid)
+        split = QSplitter(Qt.Orientation.Horizontal)
+        split.addWidget(left)
+        split.addWidget(self.detail)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 1)
+        split.setSizes([640, 720])  # hex view needs ~80 columns
+
+        # tree tab
+        self.tree = QTreeWidget()
+        self.tree.setHeaderLabels(["Process", "PID", "Score", "Command line"])
+        self.tree.setAlternatingRowColors(True)
+        self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.itemActivated.connect(
+            lambda item, _col: self.select_pid(item.data(0, Qt.ItemDataRole.UserRole)))
+        tree_tab = QWidget()
+        tree_lay = QVBoxLayout(tree_tab)
+        tree_lay.addWidget(plain_label("Double-click a process to open it in Findings. "
+                                       "Processes whose parent is not in the image start "
+                                       "their own branch."))
+        tree_lay.addWidget(self.tree, 1)
+
+        # plugins tab
+        self.plugins = QTableWidget(0, 5)
+        self.plugins.setHorizontalHeaderLabels(["Plugin", "Status", "Rows", "Time", "Error"])
+        self.plugins.verticalHeader().setVisible(False)
+        self.plugins.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.plugins.horizontalHeader().setStretchLastSection(True)
+        self.plugins.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.ResizeToContents)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(split, "Findings")
+        self.tabs.addTab(tree_tab, "Process tree")
+        self.tabs.addTab(self.plugins, "Plugins")
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(summary)
+        layout.addWidget(self.skipped)
+        layout.addWidget(self.tabs, 1)
+
+    # --- loading -----------------------------------------------------------------------
+    def set_case(self, case: LoadedCase):
+        self.case = case
+        scores = case.scores
+        selected = self.current_pid()
+        self.model.set_findings(scores.findings, case.config)
+        self.table.sortByColumn(self.table.horizontalHeader().sortIndicatorSection(),
+                                self.table.horizontalHeader().sortIndicatorOrder())
+
+        counts = {}
+        for f in scores.findings:
+            sev = severity(f.score, case.config)
+            counts[sev] = counts.get(sev, 0) + 1
+        for sev, btn in self.sev_buttons.items():
+            btn.set_count(counts.get(sev, 0))
+        flagged = sum(1 for f in scores.findings if f.score > 0)
+        plugins = case.plugin_results
+        ok = sum(1 for p in plugins if p["ok"])
+        self.totals.setText(f"{flagged} of {len(scores.findings)} processes flagged   ·   "
+                            f"{ok}/{len(plugins)} plugins ok")
+
+        if scores.skipped_rules:
+            lines = ", ".join(f"{rule} (needs {', '.join(m)})"
+                              for rule, m in scores.skipped_rules.items())
+            self.skipped.setText(f"Not checked, because a plugin failed: {lines}. "
+                                 f"A clean result for these rules means nothing.")
+            self.skipped.show()
+        else:
+            self.skipped.hide()
+
+        self._fill_tree(case)
+        self._fill_plugins(plugins)
+        if selected is None or not self.select_pid(selected, switch_tab=False):
+            self._select_first()
+        self._update_empty()
+
+    def _fill_tree(self, case: LoadedCase):
+        self.tree.clear()
+        procs = case.snapshot.processes
+        score_of = {f.process.pid: f.score for f in case.scores.findings}
+
+        def add(parent_item, proc, seen):
+            score = score_of.get(proc.pid, 0)
+            tags = (" [unlinked]" if proc.sources == {"psscan"} else "") + \
+                   (" [exited]" if proc.exited else "")
+            item = QTreeWidgetItem([proc.name + tags, str(proc.pid),
+                                    str(score) if score else "", proc.cmdline or ""])
+            item.setData(0, Qt.ItemDataRole.UserRole, proc.pid)
+            item.setFont(3, mono_font())
+            if score:
+                color = severity_color(severity(score, case.config))
+                item.setForeground(0, color)
+                item.setForeground(2, color)
+            if parent_item is None:
+                self.tree.addTopLevelItem(item)
+            else:
+                parent_item.addChild(item)
+            for child in sorted(case.snapshot.children_of(proc.pid), key=lambda c: c.pid):
+                if child.pid not in seen:
+                    add(item, child, seen | {child.pid})
+
+        roots = [p for p in procs.values() if p.ppid not in procs or p.ppid == p.pid]
+        for root in sorted(roots, key=lambda p: p.pid):
+            add(None, root, {root.pid})
+        self.tree.expandAll()
+
+    def _fill_plugins(self, plugins: list[dict]):
+        self.plugins.setRowCount(len(plugins))
+        for r, pl in enumerate(plugins):
+            status = QTableWidgetItem("ok" if pl["ok"] else "failed")
+            status.setForeground(severity_color("low" if pl["ok"] else "critical"))
+            values = [QTableWidgetItem(pl["name"]), status, QTableWidgetItem(str(pl["rows"])),
+                      QTableWidgetItem(f"{pl['duration_s']:.1f}s"),
+                      QTableWidgetItem(pl.get("error") or "")]
+            values[0].setFont(mono_font())
+            for c, item in enumerate(values):
+                self.plugins.setItem(r, c, item)
+
+    # --- selection ---------------------------------------------------------------------
+    def current_pid(self) -> int | None:
+        index = self.table.currentIndex()
+        if not index.isValid():
+            return None
+        return index.data(FINDING_ROLE).process.pid
+
+    def select_pid(self, pid: int, switch_tab: bool = True) -> bool:
+        row = self.model.row_for_pid(pid)
+        if row is None:
+            return False
+        source = self.model.index(row, 0)
+        index = self.proxy.mapFromSource(source)
+        if not index.isValid():  # filtered out: clear filters so it can be shown
+            self.search.clear()
+            for btn in self.sev_buttons.values():
+                btn.setChecked(False)
+            self.show_clean.setChecked(True)
+            index = self.proxy.mapFromSource(source)
+        if switch_tab:
+            self.tabs.setCurrentIndex(0)
+        self.table.selectionModel().setCurrentIndex(
+            index, QItemSelectionModel.SelectionFlag.ClearAndSelect
+            | QItemSelectionModel.SelectionFlag.Rows)
+        self.table.scrollTo(index)
+        return True
+
+    def _select_first(self):
+        if self.proxy.rowCount() > 0:
+            self.table.selectionModel().setCurrentIndex(
+                self.proxy.index(0, 0), QItemSelectionModel.SelectionFlag.ClearAndSelect
+                | QItemSelectionModel.SelectionFlag.Rows)
+        else:
+            self.detail.clear()
+
+    def _row_changed(self, current, _previous):
+        if not current.isValid() or self.case is None:
+            self.detail.clear()
+            return
+        finding = current.data(FINDING_ROLE)
+        self.detail.show_process(self.case, finding)
+        self.status_message.emit(f"{finding.process.name} (PID {finding.process.pid}): "
+                                 f"score {finding.score}")
+
+    def _severity_toggled(self, button: SeverityButton, on: bool):
+        if on:
+            for other in self.sev_buttons.values():
+                if other is not button:
+                    other.blockSignals(True)
+                    other.setChecked(False)
+                    other.blockSignals(False)
+            self.proxy.set_severity(button.sev)
+        elif not any(b.isChecked() for b in self.sev_buttons.values()):
+            self.proxy.set_severity(None)
+        self._update_empty()
+
+    def _update_empty(self, *args):
+        self.empty_note.setVisible(self.case is not None and self.proxy.rowCount() == 0)
+
+    def focus_search(self):
+        self.tabs.setCurrentIndex(0)
+        self.search.setFocus()
+        self.search.selectAll()

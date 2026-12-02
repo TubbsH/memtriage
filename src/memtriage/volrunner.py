@@ -11,9 +11,13 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+# Keep Windows from flashing a console window for every plugin when run from the app.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 @dataclass(frozen=True)
@@ -59,21 +63,35 @@ class PluginResult:
         return asdict(self)
 
 
+def _python() -> str:
+    """The console Python. The desktop app runs under pythonw.exe; prefer the python.exe
+    beside it so child processes behave normally."""
+    exe = Path(sys.executable)
+    if exe.name.lower() == "pythonw.exe" and (exe.parent / "python.exe").exists():
+        return str(exe.parent / "python.exe")
+    return sys.executable
+
+
 def resolve_vol_command(vol: str | None = None) -> list[str]:
     """Work out how to launch Volatility 3.
 
     ``vol`` may be a path to an executable or to a ``.py`` script (run with the current
-    Python). With no override, use ``vol`` on PATH, then fall back to the installed
+    Python). With no override, use the ``vol`` installed next to this Python (a desktop
+    shortcut may not have the venv on PATH), then ``vol`` on PATH, then the installed
     ``volatility3`` package.
     """
     if vol:
         if vol.lower().endswith(".py"):
-            return [sys.executable, vol]
+            return [_python(), vol]
         return [vol]
+    here = Path(sys.executable).parent
+    for name in ("vol.exe", "vol"):
+        if (here / name).is_file():
+            return [str(here / name)]
     found = shutil.which("vol")
     if found:
         return [found]
-    return [sys.executable, "-c", "import sys; from volatility3.cli import main; sys.exit(main())"]
+    return [_python(), "-c", "import sys; from volatility3.cli import main; sys.exit(main())"]
 
 
 def count_rows(rows: list) -> int:
@@ -95,8 +113,11 @@ def run_plugin(
     vol_cmd: list[str],
     timeout_s: float | None = None,
     case_root: Path | None = None,
+    cancel: threading.Event | None = None,
 ) -> PluginResult:
-    """Run one plugin, write its JSON to ``raw_dir/<key>.json`` and stderr to ``log_dir``."""
+    """Run one plugin, write its JSON to ``raw_dir/<key>.json`` and stderr to ``log_dir``.
+
+    Setting ``cancel`` kills the Volatility process within a fraction of a second."""
     command = [*vol_cmd, "-q", "-r", "json", "-f", str(image)]
     if spec.dumps:
         dump_dir.mkdir(parents=True, exist_ok=True)
@@ -105,28 +126,41 @@ def run_plugin(
 
     start = time.monotonic()
     try:
-        proc = subprocess.run(
-            command, check=False, capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=timeout_s,
+        proc = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+            text=True, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW,
         )
-    except subprocess.TimeoutExpired:
-        return PluginResult(spec.name, spec.key, False, None, time.monotonic() - start,
-                            error=f"timed out after {timeout_s}s", command=command)
     except OSError as exc:
         return PluginResult(spec.name, spec.key, False, None, time.monotonic() - start,
                             error=f"could not start Volatility: {exc}", command=command)
+
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=0.2)
+            break
+        except subprocess.TimeoutExpired:
+            stop = None
+            if cancel is not None and cancel.is_set():
+                stop = "cancelled"
+            elif timeout_s is not None and time.monotonic() - start > timeout_s:
+                stop = f"timed out after {timeout_s}s"
+            if stop:
+                proc.kill()
+                proc.communicate()
+                return PluginResult(spec.name, spec.key, False, None,
+                                    time.monotonic() - start, error=stop, command=command)
     duration = time.monotonic() - start
 
-    if proc.stderr.strip():
+    if stderr.strip():
         log_dir.mkdir(parents=True, exist_ok=True)
-        (log_dir / f"{spec.key}.stderr.txt").write_text(proc.stderr, encoding="utf-8")
+        (log_dir / f"{spec.key}.stderr.txt").write_text(stderr, encoding="utf-8")
 
     if proc.returncode != 0:
         return PluginResult(spec.name, spec.key, False, proc.returncode, duration,
-                            error=_last_line(proc.stderr) or f"exit code {proc.returncode}",
+                            error=_last_line(stderr) or f"exit code {proc.returncode}",
                             command=command)
     try:
-        rows = json.loads(proc.stdout)
+        rows = json.loads(stdout)
     except json.JSONDecodeError as exc:
         return PluginResult(spec.name, spec.key, False, proc.returncode, duration,
                             error=f"output was not JSON: {exc}", command=command)

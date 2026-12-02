@@ -1,9 +1,0 @@
-{% extends "base.html" %}
-{% block content %}
-<section class="panel">
-  <h1>This case isn't ready yet</h1>
-  <p>Missing from <code>{{ root }}</code>: <strong>{{ missing }}</strong>.</p>
-  <p>Run <code>memtriage analyze IMAGE -o {{ root }}</code>, or for an existing case
-     <code>memtriage score {{ root }}</code>, then refresh this page.</p>
-</section>
-{% endblock %}
