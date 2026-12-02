@@ -8,6 +8,12 @@ from pathlib import Path
 
 from memtriage import __version__
 from memtriage.pipeline import CaseExistsError, LoadedCase, load_case, run_analysis
+from memtriage.quarantine import (
+    QuarantineError,
+    list_quarantine,
+    quarantine_process,
+    restore_process,
+)
 from memtriage.scoring import default_config_text, load_config, severity
 from memtriage.volrunner import DEFAULT_PLUGINS
 
@@ -57,6 +63,12 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     print(f"\n{n - outcome.failures}/{n} plugins succeeded.")
     _print_parse_summary(outcome.loaded)
     _print_scores(outcome.loaded, args.top)
+    raw = [r for r in outcome.loaded.snapshot.regions
+           if r.dump_file and (outcome.loaded.root / r.dump_file).is_file()]
+    if raw:
+        print(f"\n{len(raw)} extracted memory region(s) are in {outcome.loaded.root / 'dumps'} "
+              f"as raw files. To defang them (reversible):\n"
+              f"  memtriage quarantine {outcome.loaded.root} --severity high")
     return 1 if outcome.failures == n else 0
 
 
@@ -117,6 +129,61 @@ def cmd_score(args: argparse.Namespace) -> int:
     return 0
 
 
+SEVERITY_LEVELS = ["low", "medium", "high", "critical"]
+
+
+def _pids_for(loaded: LoadedCase, pids: list[int] | None, level: str | None) -> list[int]:
+    if pids:
+        return pids
+    keep = set(SEVERITY_LEVELS[SEVERITY_LEVELS.index(level or "high"):])
+    return [f.process.pid for f in loaded.scores.findings
+            if severity(f.score, loaded.config) in keep]
+
+
+def cmd_quarantine(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    if args.list:
+        entries = list_quarantine(loaded.root)
+        for e in entries:
+            print(f"PID {e.pid:<6} {e.process or '':<16} {e.original}  sha256 {e.sha256}")
+        print(f"{len(entries)} quarantined region(s) in {loaded.root / 'quarantine'}")
+        return 0
+    done = []
+    for pid in _pids_for(loaded, args.pid, args.severity):
+        finding = next((f for f in loaded.scores.findings if f.process.pid == pid), None)
+        reason = (f"score {finding.score}: " + "; ".join(s.id for s in finding.signals)
+                  if finding else None)
+        try:
+            done += quarantine_process(loaded.root, loaded.snapshot, pid, reason)
+        except QuarantineError as exc:
+            print(f"error: PID {pid}: {exc}", file=sys.stderr)
+    for e in done:
+        print(f"quarantined  PID {e.pid:<6} {e.original} -> {e.quarantined}")
+    print(f"{len(done)} region(s) quarantined. This only affects files in the case folder, "
+          f"not the computer the image came from.")
+    return 0
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    if args.all:
+        pids = sorted({e.pid for e in list_quarantine(loaded.root) if e.pid is not None})
+    elif args.pid:
+        pids = args.pid
+    else:
+        raise SystemExit("error: give --pid N (repeatable) or --all")
+    done = []
+    for pid in pids:
+        try:
+            done += restore_process(loaded.root, loaded.snapshot, pid)
+        except QuarantineError as exc:
+            print(f"error: PID {pid}: {exc}", file=sys.stderr)
+    for e in done:
+        print(f"restored     PID {e.pid:<6} {e.original}")
+    print(f"{len(done)} region(s) restored as raw files (they may contain working malware).")
+    return 0
+
+
 def cmd_default_config(_args: argparse.Namespace) -> int:
     sys.stdout.write(default_config_text())
     return 0
@@ -162,6 +229,24 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--config", help="scoring.yaml to merge over the defaults")
     p.add_argument("--top", type=int, default=10, help="flagged processes to print (default 10)")
     p.set_defaults(func=cmd_score)
+
+    p = sub.add_parser(
+        "quarantine", help="defang extracted malware memory in a case (reversible)",
+        description="Defang the memory regions memtriage extracted into CASE/dumps so they "
+                    "can't run and antivirus won't delete them. Reversible with `restore`. "
+                    "Does not touch the computer the memory image came from.")
+    p.add_argument("case", help="case folder")
+    p.add_argument("--pid", type=int, action="append", help="process to quarantine (repeatable)")
+    p.add_argument("--severity", choices=SEVERITY_LEVELS, default=None,
+                   help="quarantine every process at or above this severity (default: high)")
+    p.add_argument("--list", action="store_true", help="list what is quarantined")
+    p.set_defaults(func=cmd_quarantine)
+
+    p = sub.add_parser("restore", help="turn quarantined regions back into raw files")
+    p.add_argument("case", help="case folder")
+    p.add_argument("--pid", type=int, action="append", help="process to restore (repeatable)")
+    p.add_argument("--all", action="store_true", help="restore everything")
+    p.set_defaults(func=cmd_restore)
 
     p = sub.add_parser("default-config", help="print the default scoring.yaml to customize")
     p.set_defaults(func=cmd_default_config)

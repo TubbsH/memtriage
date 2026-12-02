@@ -12,6 +12,7 @@ from PySide6.QtCore import QSettings, Qt
 from PySide6.QtGui import QAction, QGuiApplication, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -19,6 +20,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QStackedWidget,
     QVBoxLayout,
@@ -29,8 +31,16 @@ from memtriage import __version__
 from memtriage.case import Case
 from memtriage.gui.analysis import IMAGE_FILTER, AnalyzeDialog, ProgressDialog
 from memtriage.gui.case_view import CaseView
-from memtriage.gui.theme import plain_label
+from memtriage.gui.theme import mono_font, plain_label
 from memtriage.pipeline import LoadedCase, load_case
+from memtriage.quarantine import (
+    QuarantineError,
+    dumped_regions,
+    list_quarantine,
+    quarantine_process,
+    read_log,
+    restore_process,
+)
 from memtriage.scoring import default_config_text, load_config, severity
 
 MAX_RECENT = 8
@@ -113,6 +123,8 @@ class MainWindow(QMainWindow):
         self.start = StartPage(self)
         self.view = CaseView()
         self.view.status_message.connect(lambda m: self.statusBar().showMessage(m))
+        self.view.detail.quarantine_requested.connect(lambda pid: self.quarantine_pids([pid]))
+        self.view.detail.restore_requested.connect(lambda pid: self.restore_pids([pid]))
         self.stack = QStackedWidget()
         self.stack.addWidget(self.start)
         self.stack.addWidget(self.view)
@@ -154,6 +166,15 @@ class MainWindow(QMainWindow):
         self._action(file, "&Close case", self.close_case, "Ctrl+W", needs_case=True)
         file.addSeparator()
         self._action(file, "E&xit", self.close, "Ctrl+Q")
+
+        quarantine = self.menuBar().addMenu("&Quarantine")
+        self._action(quarantine, "Quarantine all &critical and high…",
+                     lambda: self.quarantine_pids(self._pids_at_least("high")), needs_case=True)
+        self._action(quarantine, "Quarantine all &flagged…",
+                     lambda: self.quarantine_pids(self._pids_at_least("low")), needs_case=True)
+        self._action(quarantine, "&Restore everything…", self.restore_all, needs_case=True)
+        quarantine.addSeparator()
+        self._action(quarantine, "Quarantine &log", self.show_quarantine_log, needs_case=True)
 
         view = self.menuBar().addMenu("&View")
         self._action(view, "&Find…", self.view.focus_search, "Ctrl+F", needs_case=True)
@@ -251,6 +272,7 @@ class MainWindow(QMainWindow):
         if outcome.loaded:
             self._show_case(outcome.loaded)
             self._remember(outcome.loaded.root)
+            self.offer_quarantine()
         elif outcome.cancelled and outcome.results:
             answer = QMessageBox.question(
                 self, "Analysis cancelled",
@@ -279,6 +301,123 @@ class MainWindow(QMainWindow):
     def rescore_default(self):
         self.config_path = None
         self.open_case(self.case.root)
+
+    # --- quarantine --------------------------------------------------------------------
+    QUARANTINE_NOTE = ("This only affects the files memtriage extracted into the case folder. "
+                       "It does not touch the computer the memory image came from.")
+
+    def _pids_at_least(self, level: str) -> list[int]:
+        order = ["low", "medium", "high", "critical"]
+        keep = set(order[order.index(level):])
+        return [f.process.pid for f in self.case.scores.findings
+                if severity(f.score, self.case.config) in keep]
+
+    def _raw_counts(self, pids) -> dict[int, int]:
+        counts = {}
+        for pid in pids:
+            raw, _ = dumped_regions(self.case.root, self.case.snapshot, pid)
+            if raw:
+                counts[pid] = raw
+        return counts
+
+    def offer_quarantine(self):
+        """After an analysis: report first, then offer (never force) quarantine."""
+        counts = self._raw_counts(self._pids_at_least("high"))
+        if not counts:
+            return
+        files = sum(counts.values())
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Suspicious memory extracted")
+        box.setText(f"{len(counts)} critical/high process{'es' if len(counts) != 1 else ''} "
+                    f"left {files} extracted memory region{'s' if files != 1 else ''} in the "
+                    f"case folder as raw files that may contain working malware.")
+        box.setInformativeText(
+            "Quarantine defangs them so they can't run and antivirus won't delete the "
+            "evidence. You can still view them here and restore them at any time.\n\n"
+            + self.QUARANTINE_NOTE)
+        q = box.addButton("Quarantine them", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Keep as is", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is q:
+            self.quarantine_pids(list(counts), confirm=False)
+
+    def quarantine_pids(self, pids: list[int], confirm: bool = True):
+        if not self.case:
+            return
+        counts = self._raw_counts(pids)
+        if not counts:
+            QMessageBox.information(self, "Quarantine",
+                                    "There are no raw extracted memory regions to quarantine "
+                                    "for the selected process(es).")
+            return
+        files = sum(counts.values())
+        if confirm:
+            names = ", ".join(f"{self.case.snapshot.processes[p].name} ({p})"
+                              for p in list(counts)[:6]) + (" …" if len(counts) > 6 else "")
+            answer = QMessageBox.question(
+                self, "Quarantine extracted memory?",
+                f"Quarantine {files} extracted region{'s' if files != 1 else ''} from "
+                f"{names}?\n\nThey will be defanged and moved to quarantine/ in the case "
+                f"folder. You can restore them at any time.\n\n{self.QUARANTINE_NOTE}")
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+        done, errors = 0, []
+        for pid in counts:
+            finding = next((f for f in self.case.scores.findings if f.process.pid == pid), None)
+            reason = (f"score {finding.score}: " + "; ".join(s.id for s in finding.signals)
+                      if finding else None)
+            try:
+                done += len(quarantine_process(self.case.root, self.case.snapshot, pid, reason))
+            except (QuarantineError, OSError) as exc:
+                errors.append(f"PID {pid}: {exc}")
+        self.reload_case()
+        if errors:
+            QMessageBox.warning(self, "Quarantine", "Some regions were not quarantined:\n"
+                                + "\n".join(errors))
+        self.statusBar().showMessage(f"Quarantined {done} region{'s' if done != 1 else ''}.")
+
+    def restore_pids(self, pids: list[int]):
+        if not self.case:
+            return
+        answer = QMessageBox.question(
+            self, "Restore quarantined memory?",
+            "Write the original bytes back to dumps/ as raw files? They may contain working "
+            "malware, and antivirus may delete them.")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        done, errors = 0, []
+        for pid in pids:
+            try:
+                done += len(restore_process(self.case.root, self.case.snapshot, pid))
+            except (QuarantineError, OSError) as exc:
+                errors.append(f"PID {pid}: {exc}")
+        self.reload_case()
+        if errors:
+            QMessageBox.warning(self, "Restore", "\n".join(errors))
+        self.statusBar().showMessage(f"Restored {done} region{'s' if done != 1 else ''}.")
+
+    def restore_all(self):
+        pids = sorted({e.pid for e in list_quarantine(self.case.root) if e.pid is not None})
+        if not pids:
+            QMessageBox.information(self, "Restore", "Nothing in this case is quarantined.")
+            return
+        self.restore_pids(pids)
+
+    def show_quarantine_log(self):
+        entries = read_log(self.case.root)
+        lines = [f"{e['time']}  {e['action']:<10}  PID {e.get('pid')}  {e.get('process') or ''}"
+                 f"  {e['original']}  sha256 {e['sha256'][:16]}…" for e in entries]
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Quarantine log")
+        dialog.resize(900, 420)
+        text = QPlainTextEdit(readOnly=True)
+        text.setFont(mono_font())
+        text.setPlainText("\n".join(lines) or "Nothing has been quarantined in this case.")
+        lay = QVBoxLayout(dialog)
+        lay.addWidget(plain_label(str(self.case.root / "quarantine" / "log.jsonl")))
+        lay.addWidget(text)
+        dialog.exec()
 
     def close_case(self):
         self.case = None

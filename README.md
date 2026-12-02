@@ -43,12 +43,38 @@ memtriage-gui                 # or: memtriage gui [CASE_FOLDER]
 Text from the memory image is always shown as plain text: malware controls its own name
 and command line, so nothing from the image is ever interpreted as markup.
 
+## Quarantine: read, report, then you decide
+
+memtriage never deletes, kills or quarantines anything on its own. It reads the image and
+reports. When an analysis leaves suspicious memory extracted into `case/dumps/` (raw bytes
+that may be working malware), it **offers** to quarantine it, and the default is to keep
+it as is.
+
+Quarantining a region **defangs** it into `case/quarantine/*.mtq`: the bytes are XORed with
+a random key stored in the file, so they can't be run by accident and antivirus can't
+match (and delete) your evidence. It is not encryption, and it is fully reversible:
+
+- The SHA-256 of the original is recorded, checked before the raw file is removed, and
+  checked again on restore. A damaged file is never half-restored.
+- The hex view keeps working: quarantined regions are decoded in memory only.
+- Every quarantine and restore is logged to `case/quarantine/log.jsonl` with the reason
+  (the process's score and signals).
+- It only acts on files in the case folder. It cannot touch the computer the memory
+  image came from.
+
+In the app: **Quarantine extracted memory…** / **Restore…** on any process, the
+**Quarantine** menu (all critical and high, all flagged, restore everything, log), and the
+offer after each analysis.
+
 ## Command line
 
 ```
 memtriage analyze image.raw -o case/      # run plugins, parse and score into a case folder
 memtriage score case/ --config my.yaml    # re-score with your own weights (no Volatility run)
 memtriage parse case/                     # re-parse saved plugin output
+memtriage quarantine case/                # defang extracted memory of high+ processes
+memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
+memtriage restore case/ --all             # turn quarantined regions back into raw files
 memtriage default-config > my.yaml        # start a custom scoring config
 memtriage plugins                         # list the Volatility plugins it runs
 ```

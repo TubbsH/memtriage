@@ -19,10 +19,13 @@ class FindingsModel(QAbstractTableModel):
                  parent=None):
         super().__init__(parent)
         self._rows: list[tuple[ProcessFinding, str, str]] = []
+        self._quarantined: set[int] = set()
         self.set_findings(findings or [], config or {})
 
-    def set_findings(self, findings: list[ProcessFinding], config: dict) -> None:
+    def set_findings(self, findings: list[ProcessFinding], config: dict,
+                     quarantined: set[int] | None = None) -> None:
         self.beginResetModel()
+        self._quarantined = set(quarantined or ())
         self._rows = []
         for f in findings:
             text = " ".join([f.process.name, str(f.process.pid),
@@ -74,6 +77,8 @@ class FindingsModel(QAbstractTableModel):
                     tags.append("unlinked")
                 if p.exited:
                     tags.append("exited")
+                if p.pid in self._quarantined:
+                    tags.append("quarantined")
                 return p.name + (f"  [{', '.join(tags)}]" if tags else "")
             if col == 3:
                 return str(p.pid)

@@ -27,6 +27,7 @@ from memtriage.gui.findings_model import FINDING_ROLE, FindingsFilter, FindingsM
 from memtriage.gui.process_detail import ProcessDetail
 from memtriage.gui.theme import SEVERITY_COLORS, mono_font, plain_label, severity_color
 from memtriage.pipeline import LoadedCase
+from memtriage.quarantine import list_quarantine
 from memtriage.scoring import severity
 
 
@@ -163,7 +164,8 @@ class CaseView(QWidget):
         self.case = case
         scores = case.scores
         selected = self.current_pid()
-        self.model.set_findings(scores.findings, case.config)
+        quarantined = {e.pid for e in list_quarantine(case.root) if e.pid is not None}
+        self.model.set_findings(scores.findings, case.config, quarantined)
         self.table.sortByColumn(self.table.horizontalHeader().sortIndicatorSection(),
                                 self.table.horizontalHeader().sortIndicatorOrder())
 

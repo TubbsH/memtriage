@@ -150,7 +150,9 @@ def parse_malfind(rows: Iterable[dict], case_root: Path | None = None) -> list[I
         dump_rel = None
         if dump:
             candidate = f"dumps/{Path(dump).name}"
-            if case_root is None or (case_root / candidate).exists():
+            quarantined = case_root is not None and (
+                case_root / "quarantine" / f"{Path(dump).name}.mtq").exists()
+            if case_root is None or (case_root / candidate).exists() or quarantined:
                 dump_rel = candidate
         hexdump = _str(row.get("Hexdump"))
         regions.append(InjectedRegion(

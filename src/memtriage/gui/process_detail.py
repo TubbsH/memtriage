@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
+    QPushButton,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -32,6 +33,7 @@ from memtriage.dumps import hex_lines, region_bytes
 from memtriage.gui.theme import badge_style, mono_font, plain_label, severity_color
 from memtriage.models import Process, ProcessFinding
 from memtriage.pipeline import LoadedCase
+from memtriage.quarantine import dumped_regions, is_quarantined
 from memtriage.scoring import severity
 
 
@@ -62,10 +64,13 @@ def _yn(flag) -> str:
 
 class ProcessDetail(QWidget):
     navigate = Signal(int)  # user clicked another process (parent / child)
+    quarantine_requested = Signal(int)  # pid
+    restore_requested = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.case: LoadedCase | None = None
+        self._pid: int | None = None
 
         # header
         self.title = plain_label(wrap=False)
@@ -91,6 +96,22 @@ class ProcessDetail(QWidget):
         head.addLayout(titles, 1)
         head.addWidget(self.score_label, 0, Qt.AlignmentFlag.AlignTop)
         head.addWidget(self.badge, 0, Qt.AlignmentFlag.AlignTop)
+
+        # quarantine bar: status of this process's extracted memory, and the actions
+        self.q_status = plain_label(selectable=False)
+        self.q_button = QPushButton("Quarantine extracted memory…")
+        self.q_button.setToolTip(
+            "Defang the memory regions memtriage extracted from this process (in the case "
+            "folder) so they can't run and antivirus won't delete them. Reversible.\n"
+            "This does not touch the machine the memory image came from.")
+        self.q_button.clicked.connect(lambda: self.quarantine_requested.emit(self._pid))
+        self.r_button = QPushButton("Restore…")
+        self.r_button.setToolTip("Turn the quarantined regions back into the original files.")
+        self.r_button.clicked.connect(lambda: self.restore_requested.emit(self._pid))
+        qbar = QHBoxLayout()
+        qbar.addWidget(self.q_status, 1)
+        qbar.addWidget(self.q_button)
+        qbar.addWidget(self.r_button)
 
         # "Why" tab: signals + evidence of the selected one
         self.signals = QTreeWidget()
@@ -160,6 +181,7 @@ class ProcessDetail(QWidget):
         body = QVBoxLayout(self.body)
         body.setContentsMargins(0, 0, 0, 0)
         body.addLayout(head)
+        body.addLayout(qbar)
         body.addWidget(self.tabs, 1)
         layout.addWidget(self.body)
         self.body.hide()
@@ -178,7 +200,9 @@ class ProcessDetail(QWidget):
         self.empty.hide()
         self.body.show()
 
+        self._pid = p.pid
         self.title.setText(f"{p.name or '?'}   PID {p.pid}")
+        self._update_quarantine(case, p.pid)
         self.score_label.setText(str(finding.score))
         self.score_label.setStyleSheet(f"color: {severity_color(sev).name()};")
         self.badge.setText(sev.upper() if sev != "none" else "CLEAN")
@@ -225,8 +249,9 @@ class ProcessDetail(QWidget):
         for r in self._regions_data:
             size_kib = (r["end"] - r["start"] + 1) / 1024
             note = f"  {r['notes']}" if r["notes"] else ""
+            q = "   [quarantined]" if is_quarantined(case.root, r["dump_file"]) else ""
             self.regions.addItem(f"{r['start']:#x} – {r['end']:#x}   {r['protection']}   "
-                                 f"{size_kib:.1f} KiB{note}")
+                                 f"{size_kib:.1f} KiB{note}{q}")
         self.hex.clear()
         self.hex_note.setText("")
         if self._regions_data:
@@ -261,6 +286,23 @@ class ProcessDetail(QWidget):
         if not self.tabs.isTabEnabled(self.tabs.currentIndex()):
             self.tabs.setCurrentIndex(self.tab_why)
 
+    def _update_quarantine(self, case: LoadedCase, pid: int):
+        raw, quarantined = dumped_regions(case.root, case.snapshot, pid)
+        if raw and quarantined:
+            text = (f"{raw} extracted region{'s' if raw != 1 else ''} on disk, "
+                    f"{quarantined} quarantined")
+        elif raw:
+            text = (f"{raw} extracted memory region{'s' if raw != 1 else ''} on disk "
+                    f"(raw, not quarantined)")
+        elif quarantined:
+            text = f"Quarantined: {quarantined} region{'s' if quarantined != 1 else ''}"
+        else:
+            text = ""
+        self.q_status.setText(text)
+        self.q_status.setVisible(bool(text))
+        self.q_button.setVisible(raw > 0)
+        self.r_button.setVisible(quarantined > 0)
+
     def _set_tab(self, index: int, label: str, count: int):
         self.tabs.setTabText(index, f"{label} ({count})" if count else label)
         self.tabs.setTabEnabled(index, count > 0)
@@ -291,13 +333,16 @@ class ProcessDetail(QWidget):
             self.hex.clear()
             return
         r = self._regions_data[row]
-        data, from_dump = region_bytes(self.case.root, r["dump_file"], r["hexdump"])
+        data, source = region_bytes(self.case.root, r["dump_file"], r["hexdump"])
         if not data:
             self.hex.setPlainText("No bytes available for this region.")
             self.hex_note.setText("")
             return
         self.hex.setPlainText("\n".join(hex_lines(data, r["start"])))
-        if from_dump:
+        if source == "dump":
             self.hex_note.setText(f"First {len(data):,} bytes of {r['dump_file']}")
+        elif source == "quarantine":
+            self.hex_note.setText(f"Quarantined. First {len(data):,} bytes, decoded in memory "
+                                  f"only (the file on disk stays defanged).")
         else:
             self.hex_note.setText("Region was not dumped; showing the bytes Volatility printed.")

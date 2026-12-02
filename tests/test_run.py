@@ -85,8 +85,8 @@ def test_read_dump_stays_inside_dumps(tmp_path):
 
 
 def test_region_bytes_falls_back_to_printed_hex(tmp_path):
-    assert region_bytes(tmp_path, None, "4d 5a 90") == (b"MZ\x90", False)
-    assert region_bytes(tmp_path, None, "zz") == (None, False)
+    assert region_bytes(tmp_path, None, "4d 5a 90") == (b"MZ\x90", "volatility")
+    assert region_bytes(tmp_path, None, "zz") == (None, None)
 
 
 def test_hex_lines():

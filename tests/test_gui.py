@@ -227,3 +227,60 @@ def test_progress_dialog_cancel(qtbot, image, tmp_path):
     qtbot.waitUntil(lambda: dialog.outcome is not None, timeout=15000)
     assert dialog.outcome.cancelled
     assert dialog.cancel_btn.text() == "Close"
+
+
+# --- quarantine ------------------------------------------------------------------------
+
+def yes(monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: QMessageBox.StandardButton.Yes)
+
+
+def test_quarantine_button_flow(opened, monkeypatch):
+    view = opened.view
+    view.select_pid(4242)
+    d = view.detail
+    assert not d.q_button.isHidden() and d.r_button.isHidden()
+    assert "raw, not quarantined" in d.q_status.text()
+
+    yes(monkeypatch)
+    d.q_button.click()
+    view.select_pid(4242)
+    assert d.q_button.isHidden() and not d.r_button.isHidden()
+    assert d.q_status.text() == "Quarantined: 1 region"
+    assert "[quarantined]" in d.regions.item(0).text()
+    assert "decoded in memory only" in d.hex_note.text()
+    assert "4d 5a 90 00" in d.hex.toPlainText()  # still viewable
+    row = view.model.row_for_pid(4242)
+    assert "quarantined" in view.model.index(row, 2).data()
+
+    d.r_button.click()
+    view.select_pid(4242)
+    assert not d.q_button.isHidden() and d.r_button.isHidden()
+
+
+def test_quarantine_declined_changes_nothing(opened, monkeypatch, case_root):
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    opened.quarantine_pids([4242])
+    assert (case_root / "dumps" / "pid.4242.vad.0x1f0000-0x1fffff.dmp").is_file()
+
+
+def test_offer_after_analysis(opened, monkeypatch, case_root):
+    from PySide6.QtWidgets import QMessageBox
+    asked = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda self: asked.append(self.text()) or 0)
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
+        b for b in self.buttons() if b.text() == "Keep as is"))
+    opened.offer_quarantine()
+    assert asked and "1 critical/high process left 1 extracted memory region" in asked[0]
+    assert (case_root / "dumps" / "pid.4242.vad.0x1f0000-0x1fffff.dmp").is_file()  # kept
+
+    monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: next(
+        b for b in self.buttons() if b.text() == "Quarantine them"))
+    opened.offer_quarantine()
+    assert not (case_root / "dumps" / "pid.4242.vad.0x1f0000-0x1fffff.dmp").exists()
+    asked.clear()
+    opened.offer_quarantine()  # nothing raw left: no prompt
+    assert asked == []
