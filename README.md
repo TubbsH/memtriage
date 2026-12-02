@@ -98,6 +98,23 @@ connection in `lsass`, `lsaiso`, `csrss`, `winlogon`, `wininit`, `services` or `
 **3x**: shellcode in an ordinary process scores 15, the same in lsass (which holds
 credentials) scores 45. The list, the rules and the multiplier are all in `scoring.yaml`.
 
+## Tested on real images
+
+**[MemLabs Lab 1](https://github.com/teambi0s/MemLabs)** (Windows 7 SP1 x64, 1 GB, an
+ordinary desktop: cmd, Paint, WinRAR). All 11 plugins ran in about a minute. The first
+version of the rules flagged **28 of 48** processes; every one was a false positive with a
+clear cause, now fixed and covered by tests:
+
+| False alarm | Cause | Fix |
+|---|---|---|
+| `smss.exe` "masquerading" (90, critical) | Volatility's flag checks PEB string-length fields; the paths were the same file written two ways | Compare the normalized paths themselves |
+| "Hidden DLLs" in ~25 processes | Fonts, `.mui` language files and resource-only DLLs are mapped as data and never enter the loader lists | Only count code files; partial unlinking always counts |
+| "Shellcode" in svchost, explorer, wmpnetwk | Byte-identical COM jump stubs from `ole32.dll` | Known-Windows byte patterns in `scoring.yaml` |
+| "Shellcode" in two more processes | Empty pages and an executable Windows heap (`0xffeeffee`) | Skip regions with no code at the entry point / heap headers |
+
+Result: **1 of 48** flagged, LOW: the Windows Defender service host, which really does
+generate code at runtime.
+
 ## Install (development)
 
 ```

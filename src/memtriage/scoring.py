@@ -124,11 +124,33 @@ def _injected_pe(proc, snap, cfg):
                              "dump_file": r.dump_file} for r in hits]})
 
 
+_ZERO_START = " ".join(["00"] * 16)
+
+
+def benign_region_reason(region, cfg) -> str | None:
+    """Why a malfind hit is known not to be injected code, or None if it might be."""
+    hexdump = (region.hexdump or "").lower()
+    if cfg.get("skip_empty_start", True) and hexdump.startswith(_ZERO_START):
+        return "starts with empty memory (no code at its entry point)"
+    for label, pattern in (cfg.get("benign_patterns") or {}).items():
+        if re.match(pattern, hexdump):
+            return label
+    return None
+
+
 @rule("injected_code", requires=("malfind",))
 def _injected_code(proc, snap, cfg):
     if name_key(proc.name) in name_set(cfg.get("jit_processes")):
         return
-    hits = [r for r in snap.regions_for(proc.pid) if not r.has_pe_header]
+    hits, ignored = [], []
+    for r in snap.regions_for(proc.pid):
+        if r.has_pe_header:
+            continue
+        why = benign_region_reason(r, cfg)
+        if why:
+            ignored.append({"start": r.start, "why": why})
+        else:
+            hits.append(r)
     if hits:
         r = hits[0]
         yield ((f"{len(hits)} private {r.protection or 'executable'} region"
@@ -136,7 +158,8 @@ def _injected_code(proc, snap, cfg):
                f"{'them' if len(hits) != 1 else 'it'} (first at {_hex(r.start)}, "
                f"starts {(r.hexdump or '?')[:23]})"),
                {"regions": [{"start": h.start, "end": h.end, "protection": h.protection,
-                             "notes": h.notes, "dump_file": h.dump_file} for h in hits]})
+                             "notes": h.notes, "dump_file": h.dump_file} for h in hits],
+                "ignored": ignored})
 
 
 @rule("hollowed_process", requires=("hollowprocesses",))
@@ -149,15 +172,26 @@ def _hollowed(proc, snap, cfg):
 
 @rule("peb_masquerade", requires=("pebmasquerade",))
 def _masquerade(proc, snap, cfg):
+    """Fires only when the PEB's path really names a different file than the kernel's
+    record. Volatility's own *_Spoofed flags compare string-length fields, which are
+    legitimately odd for early processes like smss.exe, so they are kept as evidence
+    but never fire on their own."""
     for m in snap.masquerades:
-        if m.pid != proc.pid or not (m.path_spoofed or m.cmdline_spoofed):
+        if m.pid != proc.pid or not m.peb_path:
             continue
-        what = " and ".join(x for x, on in (("image path", m.path_spoofed),
-                                            ("command line", m.cmdline_spoofed)) if on)
-        yield ((f"PEB {what} spoofed: kernel says '{m.audit_name or m.eprocess_name}', "
-               f"PEB claims '{m.peb_path}'"),
-               {"eprocess_name": m.eprocess_name, "audit_name": m.audit_name,
-                "peb_path": m.peb_path})
+        peb = normalize_path(m.peb_path)
+        kernel = normalize_path(m.audit_name) if m.audit_name and "\\" in m.audit_name else None
+        peb_name = peb.rsplit("\\", 1)[-1]
+        mismatch = []
+        if kernel and kernel != peb:
+            mismatch.append(f"kernel says '{m.audit_name}'")
+        elif m.eprocess_name and name_key(m.eprocess_name) != name_key(peb_name):
+            mismatch.append(f"kernel name is '{m.eprocess_name}'")
+        if mismatch:
+            yield (f"PEB claims the image is '{m.peb_path}' but {mismatch[0]}",
+                   {"eprocess_name": m.eprocess_name, "audit_name": m.audit_name,
+                    "peb_path": m.peb_path, "volatility_path_flag": m.path_spoofed,
+                    "volatility_cmdline_flag": m.cmdline_spoofed})
 
 
 @rule("process_ghosting", requires=("processghosting",))
@@ -178,15 +212,44 @@ def _ghosting(proc, snap, cfg):
                    {"path": g.path, "base": g.base})
 
 
+def hidden_module_kind(m, cfg) -> str | None:
+    """Classify an ldrmodules row: "partial" (in some loader lists but removed from
+    others: deliberate unlinking), "outside" (code file from outside the trusted folders
+    and in no list), or None (normal)."""
+    if not m.unlinked or not m.mapped_path:
+        return None  # no file behind the mapping: process_ghosting covers that
+    path = normalize_path(m.mapped_path)
+    if not path.endswith(tuple(e.lower() for e in cfg.get("code_extensions") or ())):
+        return None  # fonts, .mui language files, type libraries: mapped as data
+    if m.in_load or m.in_init or m.in_mem:
+        return "partial"
+    # In no list at all is also how Windows maps a DLL loaded as data or resources
+    # (LoadLibraryEx with LOAD_LIBRARY_AS_DATAFILE), which system files often are.
+    if path.startswith(tuple(d.lower() for d in cfg.get("trusted_dirs") or ())):
+        return None
+    return "outside"
+
+
 @rule("unlinked_module", requires=("ldrmodules",))
 def _unlinked(proc, snap, cfg):
-    hits = [m for m in snap.modules_for(proc.pid) if m.unlinked]
-    if hits:
-        names = ", ".join((m.mapped_path or _hex(m.base)).rsplit("\\", 1)[-1] for m in hits[:3])
-        yield ((f"{len(hits)} module{'s' if len(hits) != 1 else ''} hidden from the loader "
-               f"lists: {names}{' ...' if len(hits) > 3 else ''}"),
-               {"modules": [{"base": m.base, "path": m.mapped_path, "in_load": m.in_load,
-                             "in_init": m.in_init, "in_mem": m.in_mem} for m in hits]})
+    mods = snap.modules_for(proc.pid)
+    if not any(m.in_load or m.in_init or m.in_mem for m in mods):
+        return  # no loader lists at all (e.g. System): nothing was unlinked
+    found = [(m, kind) for m in mods if (kind := hidden_module_kind(m, cfg))]
+    if not found:
+        return
+    names = ", ".join(m.mapped_path.rsplit("\\", 1)[-1] for m, _ in found[:3])
+    partial = sum(1 for _, k in found if k == "partial")
+    how = []
+    if partial:
+        how.append(f"{partial} removed from some loader lists but not others")
+    if len(found) - partial:
+        how.append(f"{len(found) - partial} from outside Windows folders and in no list")
+    yield ((f"{len(found)} DLL{'s' if len(found) != 1 else ''} hidden from the loader "
+           f"({'; '.join(how)}): {names}{' ...' if len(found) > 3 else ''}"),
+           {"modules": [{"base": m.base, "path": m.mapped_path, "in_load": m.in_load,
+                         "in_init": m.in_init, "in_mem": m.in_mem, "kind": k}
+                        for m, k in found]})
 
 
 @rule("hidden_process", requires=("pslist", "psscan"))

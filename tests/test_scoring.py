@@ -107,7 +107,7 @@ def test_hollowing_masquerade_ghosting():
              ghosting=[Ghosting(10, "svchost.exe", 0, 0, True, False, None)])
     sig = signals(s, 10)
     assert sig["hollowed_process"].reason == "ImageBaseAddress mismatch"
-    assert "image path spoofed" in sig["peb_masquerade"].reason
+    assert "kernel name is 'evil.exe'" in sig["peb_masquerade"].reason
     assert "pending deletion" in sig["process_ghosting"].reason
 
 
@@ -122,7 +122,7 @@ def test_unlinked_module():
         Module(10, "x.exe", 1, True, False, True, "\\Windows\\x.exe"),  # own exe: normal
         Module(10, "x.exe", 2, False, False, False, "\\Users\\Public\\evil.dll")])
     sig = signals(s, 10)
-    assert "evil.dll" in sig["unlinked_module"].reason and "1 module" in sig["unlinked_module"].reason
+    assert "evil.dll" in sig["unlinked_module"].reason and "1 DLL" in sig["unlinked_module"].reason
 
 
 def test_hidden_process_only_when_still_running():
@@ -352,3 +352,79 @@ def test_sensitive_rules_list_is_validated(tmp_path):
     cfg_file.write_text("sensitive_processes: {rules: [injected_pee]}\n")
     with pytest.raises(ValueError, match="injected_pee"):
         load_config(cfg_file)
+
+
+# --- regressions from a real image (MemLabs Lab 1, Windows 7 SP1 x64) --------------------
+# Each case is a row that produced a false alarm before the rules were tightened.
+
+def M(pid, path, load, init, mem, base=0x1000):
+    return Module(pid, "p.exe", base, load, init, mem, path)
+
+
+EXE_OK = M(1, "\\Windows\\System32\\p.exe", True, False, True, base=0x400000)
+
+
+def test_smss_path_notation_is_not_masquerading():
+    # Volatility flags this (its length-field check), but both name the same file.
+    s = snap(P(248, "smss.exe"), masquerades=[Masquerade(
+        248, "smss.exe", "\\Device\\HarddiskVolume2\\Windows\\System32\\smss.exe",
+        "\\SystemRoot\\System32\\smss.exe", path_spoofed=True, cmdline_spoofed=True)])
+    assert "peb_masquerade" not in signals(s, 248)
+
+
+def test_real_masquerade_still_caught():
+    s = snap(P(9, "svchost.exe"), masquerades=[Masquerade(
+        9, "svchost.exe", "\\Device\\HarddiskVolume2\\Users\\Public\\svchost.exe",
+        "C:\\Windows\\System32\\svchost.exe", path_spoofed=False, cmdline_spoofed=False)])
+    reason = signals(s, 9)["peb_masquerade"].reason
+    assert "Users\\Public" in reason  # fires on the real mismatch even without Vol's flag
+
+
+@pytest.mark.parametrize("path", [
+    "\\Windows\\Fonts\\vgasys.fon",                      # csrss fonts
+    "\\Windows\\System32\\en-US\\KernelBase.dll.mui",    # language resources
+    "\\Windows\\System32\\stdole2.tlb",                  # type library
+    "\\Windows\\System32\\msxml6r.dll",                  # resource-only DLL
+    "\\Windows\\System32\\winlogon.exe",                 # Event Log reading message text
+    None,                                                # no file (ghosting's job)
+])
+def test_data_mappings_are_not_hidden_dlls(path):
+    s = snap(P(1, "svchost.exe"), modules=[EXE_OK, M(1, path, False, False, False)])
+    assert "unlinked_module" not in signals(s, 1)
+
+
+def test_partial_unlink_is_caught_even_in_windows_folder():
+    s = snap(P(1, "svchost.exe"), modules=[
+        EXE_OK, M(1, "\\Windows\\System32\\evil.dll", True, True, False)])
+    assert "removed from some loader lists" in signals(s, 1)["unlinked_module"].reason
+
+
+def test_process_without_loader_lists_is_skipped():
+    # System has no PEB: ntdll is mapped but no list exists to be unlinked from.
+    s = snap(P(4, "System"), modules=[M(4, "\\Users\\x\\a.dll", False, False, False)])
+    assert "unlinked_module" not in signals(s, 4)
+
+
+def test_com_stub_table_and_empty_regions_are_not_shellcode():
+    stub = "41 ba 80 00 00 00 48 b8 38 a1 b7 fe fe 07 00 00 48 ff 20 90 " \
+           "41 ba 81 00 00 00 48 b8 38 a1 b7 fe fe 07 00 00 48 ff 20 90"
+    regions = [
+        InjectedRegion(1, "explorer.exe", 0x2810000, 0x281FFFF, "PAGE_EXECUTE_READWRITE",
+                       hexdump=stub),
+        InjectedRegion(1, "explorer.exe", 0x3DB0000, 0x3DB0FFF, "PAGE_EXECUTE_READWRITE",
+                       hexdump=" ".join(["00"] * 32)),
+    ]
+    assert "injected_code" not in signals(snap(P(1, "explorer.exe"), regions=regions), 1)
+
+    regions.append(region(1))  # real shellcode-looking bytes: fc 48 83 e4
+    sig = signals(snap(P(1, "explorer.exe"), regions=regions), 1)["injected_code"]
+    assert "1 private" in sig.reason
+    assert {i["why"] for i in sig.evidence["ignored"]} == {
+        "COM (ole32) jump-stub table", "starts with empty memory (no code at its entry point)"}
+
+
+def test_executable_heap_is_not_shellcode():
+    # SearchFilterHost.exe in MemLabs Lab 1: an RWX heap, signature at offset 0x10.
+    heap = "00 00 00 00 00 00 00 00 7a f3 fb b7 a9 80 00 01 ee ff ee ff 00 00 00 00"
+    r = InjectedRegion(1, "x.exe", 0x9B0000, 0xA2FFFF, "PAGE_EXECUTE_READWRITE", hexdump=heap)
+    assert "injected_code" not in signals(snap(P(1, "x.exe"), regions=[r]), 1)
