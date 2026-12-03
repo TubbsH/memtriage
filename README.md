@@ -294,6 +294,16 @@ silently treated as clean.
 | `file_capabilities` | 10-25 each | Extracted code imports (or names, for run-time loading) APIs that inject code, encrypt files, steal credentials, log keys, install services or download files |
 | `file_iocs` | 10-20 each | Extracted code contains a Bitcoin address (checksum-verified), a `.onion` address, shadow-copy deletion, ransom-note text, ... |
 | `yara_match` | 10-40 each | A YARA rule matched an extracted file (weight from the rule's `score`) |
+| `known_mutex` | 35 | Holds a mutex a malware family uses (WannaCry's `MsWinZonesCacheCounterMutexA`, ...) |
+| `lsass_access` | 35 | Holds a handle to lsass.exe that can read its memory (credential theft), unless it's a Windows component that legitimately does |
+| `autostart_entry` | 20-25 | Its program, or its user-writable folder, is in a Run/RunOnce key |
+| `suspicious_service` | 30 | Runs as a service from a user-writable folder, or the service launches a shell |
+
+**System findings.** Some evidence doesn't belong to one running process: a Run/RunOnce
+value or a service that starts a program from a user-writable folder or launches a shell,
+often for a program that isn't even running at capture time. Those are listed separately
+(the app's **System** tab, the report, the CLI output, and the timeline as "Registry Key
+Last Written" events), weighted 30 for autostart entries and 35 for services.
 
 **Sensitive processes.** Injection, hollowing, hidden DLLs, masquerading or an outside
 connection in `lsass`, `lsaiso`, `csrss`, `winlogon`, `wininit`, `services` or `smss` counts
@@ -419,6 +429,13 @@ signals, now three new rules:
 | `user_writable_path` | All four WannaCry processes run from the user's Desktop |
 | `double_extension` | The dropper is `ed01eb….bin (1).exe` |
 | `suspicious_port` | Its renamed Tor client `taskhsvc.exe` listens on 127.0.0.1:9050 (Tor SOCKS) |
+
+The handles, services and Run-key plugins added later make the persistence visible too:
+the dropper holds WannaCry's mutex `MsWinZonesCacheCounterMutexA`, and a **System finding**
+shows the user's Run key value `tkwnjpfsktmsg478` starting `tasksche.exe` from the Desktop
+at every logon, written at 19:22:19, 49 seconds after the dropper started. The legitimate
+autostart entries on both images (VirtualBox's tray tool, Windows Sidebar) are not flagged,
+and Lab 1 stays at 1 of 48.
 
 Result: the four malware processes are now the **top four** (taskhsvc 45, the dropper 40,
 both `@WanaDecryptor@` 20), above the only other hit (Defender's host, LOW). Re-checking

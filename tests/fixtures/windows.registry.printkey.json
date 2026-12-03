@@ -1,0 +1,22 @@
+[
+ {
+  "Last Write Time": "2026-11-29 10:00:00+00:00",
+  "Hive Offset": 1,
+  "Key": "\\SystemRoot\\System32\\Config\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+  "Name": null,
+  "Type": "Key",
+  "Data": "",
+  "Volatile": false,
+  "__children": []
+ },
+ {
+  "Last Write Time": "2026-11-29 10:00:00+00:00",
+  "Hive Offset": 1,
+  "Key": "\\SystemRoot\\System32\\Config\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run",
+  "Name": "VBoxTray",
+  "Type": "REG_SZ",
+  "Data": "\"C:\\Windows\\system32\\VBoxTray.exe\"",
+  "Volatile": false,
+  "__children": []
+ }
+]

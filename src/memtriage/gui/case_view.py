@@ -149,10 +149,30 @@ class CaseView(QWidget):
         self.plugins.horizontalHeader().setSectionResizeMode(
             QHeaderView.ResizeMode.ResizeToContents)
 
+        # system findings: persistence not tied to one running process
+        self.system = QTableWidget(0, 3)
+        self.system.setHorizontalHeaderLabels(["Severity", "Finding", "Where"])
+        self.system.verticalHeader().setVisible(False)
+        self.system.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.system.setWordWrap(True)
+        self.system.horizontalHeader().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents)
+        self.system.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.system.horizontalHeader().setSectionResizeMode(
+            2, QHeaderView.ResizeMode.ResizeToContents)
+        system_tab = QWidget()
+        sys_lay = QVBoxLayout(system_tab)
+        sys_lay.addWidget(plain_label(
+            "Persistence that doesn't belong to one running process: autostart (Run / "
+            "RunOnce) entries and services that start programs from user-writable folders "
+            "or launch shells. The program may not even be running at capture time."))
+        sys_lay.addWidget(self.system, 1)
+
         self.tabs = QTabWidget()
         self.tabs.addTab(split, "Findings")
         self.tabs.addTab(tree_tab, "Process tree")
         self.tabs.addTab(self.plugins, "Plugins")
+        self.tab_system = self.tabs.addTab(system_tab, "System")
 
         layout = QVBoxLayout(self)
         layout.addLayout(summary)
@@ -178,7 +198,9 @@ class CaseView(QWidget):
         flagged = sum(1 for f in scores.findings if f.score > 0)
         plugins = case.plugin_results
         ok = sum(1 for p in plugins if p["ok"])
-        self.totals.setText(f"{flagged} of {len(scores.findings)} processes flagged   ·   "
+        system = (f"   ·   {len(scores.system)} system finding"
+                  f"{'s' if len(scores.system) != 1 else ''}" if scores.system else "")
+        self.totals.setText(f"{flagged} of {len(scores.findings)} processes flagged{system}   ·   "
                             f"{ok}/{len(plugins)} plugins ok")
 
         if scores.skipped_rules:
@@ -192,6 +214,7 @@ class CaseView(QWidget):
 
         self._fill_tree(case)
         self._fill_plugins(plugins)
+        self._fill_system(case)
         if selected is None or not self.select_pid(selected, switch_tab=False):
             self._select_first()
         self._update_empty()
@@ -225,6 +248,26 @@ class CaseView(QWidget):
         for root in sorted(roots, key=lambda p: p.pid):
             add(None, root, {root.pid})
         self.tree.expandAll()
+
+    def _fill_system(self, case: LoadedCase):
+        items = case.scores.system
+        self.system.setRowCount(len(items))
+        for r, sf in enumerate(items):
+            sev = severity(sf.weight, case.config)
+            badge = QTableWidgetItem(f"{sev.upper()} ({sf.weight})")
+            badge.setForeground(severity_color(sev))
+            where = sf.evidence.get("key") or (f"service {sf.evidence.get('service')}"
+                                              if sf.evidence.get("service") else "")
+            if sf.evidence.get("last_write"):
+                where += f"\nlast written {sf.evidence['last_write']}"
+            reason = QTableWidgetItem(sf.reason)
+            reason.setToolTip(sf.reason)
+            where_item = QTableWidgetItem(where)
+            where_item.setFont(mono_font())
+            for c, item in enumerate((badge, reason, where_item)):
+                self.system.setItem(r, c, item)
+        self.system.resizeRowsToContents()
+        self.tabs.setTabText(self.tab_system, f"System ({len(items)})" if items else "System")
 
     def _fill_plugins(self, plugins: list[dict]):
         self.plugins.setRowCount(len(plugins))

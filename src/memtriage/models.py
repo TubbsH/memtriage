@@ -162,6 +162,42 @@ class Ghosting:
 
 
 @dataclass
+class HandleRef:
+    """A handle a process holds: to a named mutex ("Mutant"), or to another process."""
+
+    pid: int
+    process: str
+    kind: str                   # "Mutant" or "Process"
+    name: str                   # mutex name, or the target process name
+    access: int | None = None   # granted access mask
+    target_pid: int | None = None
+
+
+@dataclass
+class Service:
+    name: str
+    display: str | None
+    state: str | None
+    start: str | None
+    pid: int | None
+    binary: str | None
+    binary_registry: str | None
+    dll: str | None
+    type: str | None = None
+
+
+@dataclass
+class AutostartEntry:
+    """One value under a Run / RunOnce key: launches ``data`` at boot or logon."""
+
+    key: str                    # full key path as Volatility shows it
+    name: str
+    data: str
+    last_write: str | None = None
+    user_hive: bool = False     # NTUSER.DAT (per user) vs the machine's SOFTWARE hive
+
+
+@dataclass
 class Snapshot:
     """Everything parsed from one case, grouped so scoring can look things up by PID."""
 
@@ -174,11 +210,18 @@ class Snapshot:
     ghosting: list[Ghosting] = field(default_factory=list)
     executables: list[ExtractedExecutable] = field(default_factory=list)
     files: list = field(default_factory=list)  # memtriage.fileinfo.FileAnalysis
+    mutexes: list[HandleRef] = field(default_factory=list)
+    process_handles: list[HandleRef] = field(default_factory=list)
+    services: list[Service] = field(default_factory=list)
+    autostarts: list[AutostartEntry] = field(default_factory=list)
     # plugin key -> did it run successfully. Lets scoring tell "clean" from "not checked".
     plugin_ok: dict[str, bool] = field(default_factory=dict)
 
     def regions_for(self, pid: int) -> list[InjectedRegion]:
         return [r for r in self.regions if r.pid == pid]
+
+    def mutexes_for(self, pid: int) -> list[HandleRef]:
+        return [m for m in self.mutexes if m.pid == pid]
 
     def files_for(self, pid: int) -> list:
         return [f for f in self.files if f.pid == pid]
@@ -210,6 +253,9 @@ class Snapshot:
             "masquerades": [asdict(m) for m in self.masquerades],
             "ghosting": [asdict(g) for g in self.ghosting],
             "executables": [asdict(e) for e in self.executables],
+            "mutexes": [asdict(m) for m in self.mutexes],
+            "services": [asdict(s) for s in self.services],
+            "autostarts": [asdict(a) for a in self.autostarts],
             # facts only; strings and imports stay in case/analysis/ (they can be large)
             "files": [{"file": f.file, "pid": f.pid, "kind": f.kind, "size": f.size,
                        "sha256": f.sha256, "is_pe": f.is_pe, "arch": f.arch,

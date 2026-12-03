@@ -213,7 +213,8 @@ def test_progress_dialog_runs_analysis(qtbot, image, tmp_path):
     assert dialog.bar.value() == len(DEFAULT_PLUGINS) + 1  # plugins + extraction step
     texts = [dialog.list.item(i).text() for i in range(dialog.list.count())]
     assert texts[1].startswith("✓  windows.pslist") and "6 rows" in texts[1]
-    assert texts[-2].startswith("✗  windows.malware.processghosting")
+    assert any(t.startswith("✗  windows.malware.processghosting") for t in texts)
+    assert sum(t.startswith("✗") for t in texts) == 1             # the only failure
     # 5555 is hidden from the active list, so only 4242 and 900 can be dumped
     assert texts[-1].startswith("✓  Extracted executables (2 of 3 processes reachable)")
 

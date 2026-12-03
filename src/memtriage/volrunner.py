@@ -44,7 +44,24 @@ DEFAULT_PLUGINS: tuple[PluginSpec, ...] = (
     PluginSpec("windows.malware.hollowprocesses", "hollowprocesses"),
     PluginSpec("windows.malware.pebmasquerade", "pebmasquerade"),
     PluginSpec("windows.malware.processghosting", "processghosting"),
+    # Handles: named mutexes (malware "already running" markers) and which processes
+    # hold handles to which (e.g. something reading lsass memory).
+    PluginSpec("windows.handles", "handles"),
+    PluginSpec("windows.svcscan", "svcscan"),
+    # Autostart (Run / RunOnce) keys, searched in every loaded hive.
+    PluginSpec("windows.registry.printkey", "runkeys_machine",
+               args=("--key", "Microsoft\\Windows\\CurrentVersion\\Run")),
+    PluginSpec("windows.registry.printkey", "runkeys_machine_once",
+               args=("--key", "Microsoft\\Windows\\CurrentVersion\\RunOnce")),
+    PluginSpec("windows.registry.printkey", "runkeys_wow64",
+               args=("--key", "Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Run")),
+    PluginSpec("windows.registry.printkey", "runkeys_user",
+               args=("--key", "Software\\Microsoft\\Windows\\CurrentVersion\\Run")),
+    PluginSpec("windows.registry.printkey", "runkeys_user_once",
+               args=("--key", "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce")),
 )
+RUNKEY_PLUGINS = ("runkeys_machine", "runkeys_machine_once", "runkeys_wow64", "runkeys_user",
+                  "runkeys_user_once")
 
 
 @dataclass

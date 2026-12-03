@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from importlib import resources
 from pathlib import Path
@@ -48,6 +48,10 @@ def _merge(base: dict, override: dict) -> dict:
     return out
 
 
+# Entries under "rules:" that configure something other than a per-process rule.
+CONFIG_SECTIONS = {"system_persistence"}
+
+
 def load_config(path: Path | None = None) -> dict:
     """Bundled defaults, with ``path`` (if given) merged over them."""
     config = yaml.safe_load(default_config_text())
@@ -55,7 +59,7 @@ def load_config(path: Path | None = None) -> dict:
         user = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
         if not isinstance(user, dict):
             raise ValueError(f"{path}: expected a YAML mapping at the top level")
-        named = set(user.get("rules") or {})
+        named = set(user.get("rules") or {}) - CONFIG_SECTIONS
         named |= set((user.get("sensitive_processes") or {}).get("rules") or ())
         unknown = named - set(RULES)
         if unknown:
@@ -562,6 +566,193 @@ def _yara_match(proc, snap, cfg):
                 "strings": entry["strings"][:10], "weight_override": weight})
 
 
+# --- handles, services, autostart --------------------------------------------------------
+
+def _strip_namespace(name: str) -> str:
+    for prefix in ("\\BaseNamedObjects\\", "Global\\", "Local\\", "Session\\"):
+        name = name.removeprefix(prefix)
+    return re.sub(r"^\d+\\BaseNamedObjects\\", "", name)
+
+
+@rule("known_mutex", requires=("handles",))
+def _known_mutex(proc, snap, cfg):
+    for pattern, family in (cfg.get("mutexes") or {}).items():
+        hits = sorted({m.name for m in snap.mutexes_for(proc.pid)
+                       if re.fullmatch(pattern, _strip_namespace(m.name), re.IGNORECASE)})
+        if hits:
+            yield ((f"Holds the {family} mutex {', '.join(hits)} (malware uses it to avoid "
+                   f"running twice)"), {"mutexes": hits, "family": family})
+
+
+PROCESS_VM_READ = 0x0010
+
+
+@rule("lsass_access", requires=("handles",))
+def _lsass_access(proc, snap, cfg):
+    if name_key(proc.name) in name_set(cfg.get("allowed")):
+        return
+    mask = int(cfg.get("access_mask", PROCESS_VM_READ))
+    hits = [h for h in snap.process_handles
+            if h.pid == proc.pid and name_key(h.name) == name_key("lsass.exe")
+            and (h.access or 0) & mask]
+    if hits:
+        access = ", ".join(sorted({f"{h.access:#x}" for h in hits}))
+        yield ((f"Holds a handle to lsass.exe that can read its memory (access {access}): the "
+               f"way credential-theft tools like Mimikatz get at stored passwords"),
+               {"target_pid": hits[0].target_pid, "access": [h.access for h in hits]})
+
+
+_QUOTED = re.compile(r'^"+([^"]+)"')
+# Unquoted: the shortest prefix ending in a program extension, so paths with spaces
+# ("%ProgramFiles%\Windows Sidebar\Sidebar.exe /autoRun") are kept whole.
+_UNQUOTED = re.compile(r"^(.+?\.(?:exe|dll|com|scr|bat|cmd|ps1|vbs|js))(?=\s|$|,)",
+                       re.IGNORECASE)
+_ENV = {"%systemroot%": "c:\\windows", "%windir%": "c:\\windows",
+        "%programfiles%": "c:\\program files",
+        "%programfiles(x86)%": "c:\\program files (x86)"}
+
+
+def program_path(command: str | None) -> str | None:
+    """The program a command line or Run value starts, as a normalized path."""
+    text = (command or "").strip()
+    m = _QUOTED.match(text) or _UNQUOTED.match(text)
+    if not m:
+        return None
+    path = m.group(1).strip()
+    low = path.lower()
+    for var, value in _ENV.items():
+        if low.startswith(var):
+            path = value + path[len(var):]
+            break
+    return normalize_path(path)
+
+
+def autostart_concern(text: str | None, cfg_writable: dict, cfg_cmd: dict) -> str | None:
+    """Why a Run value or service command line is suspicious, or None."""
+    if not text:
+        return None
+    low = " " + text.lower()
+    path = program_path(text) or ""
+    if path and path.rsplit("\\", 1)[-1][:NAME_LEN] in name_set(cfg_writable.get("allowed_names")):
+        return None
+    for folder in cfg_writable.get("folders") or ():
+        if folder.lower() in path:
+            return "starts a program from a user-writable folder"
+    for label, pattern in (cfg_cmd.get("patterns") or {}).items():
+        if re.search(pattern, low, re.IGNORECASE):
+            return f"its command shows {label}"
+    if re.search(r"\b(cmd(\.exe)?\s+/c|powershell|mshta|wscript|cscript|rundll32|regsvr32)\b",
+                 low):
+        return "it launches a shell or script host"
+    return None
+
+
+def _process_image(proc) -> str | None:
+    raw = proc.audit_path or proc.path
+    return normalize_path(raw) if raw else None
+
+
+@rule("autostart_entry", requires=("runkeys_user", "runkeys_machine"))
+def _autostart(proc, snap, cfg):
+    image = _process_image(proc)
+    if not image:
+        return
+    folder = image.rsplit("\\", 1)[0]
+    writable = any(f.lower() in image for f in (cfg.get("folders") or ()))
+    for a in snap.autostarts:
+        target = program_path(a.data)
+        if not target:
+            continue
+        if target == image:
+            # Plenty of legitimate software registers itself (VBoxTray in both test
+            # images): only a program in a user-writable folder, or a suspicious-looking
+            # Run value, counts.
+            concern = autostart_concern(a.data, cfg.get("_writable") or {},
+                                        cfg.get("_cmdline") or {})
+            if not (writable or concern):
+                continue
+            yield (f"Registered to start automatically: Run value '{a.name}' in {a.key}",
+                   {"key": a.key, "name": a.name, "data": a.data, "match": "program",
+                    "weight_override": int(cfg.get("weight", 25))})
+        elif writable and target.rsplit("\\", 1)[0] == folder:
+            yield ((f"Its folder is registered to start automatically: Run value '{a.name}' "
+                   f"launches {a.data.strip(chr(34))}"),
+                   {"key": a.key, "name": a.name, "data": a.data, "match": "folder",
+                    "weight_override": int(cfg.get("folder_weight", 20))})
+
+
+@rule("suspicious_service", requires=("svcscan",))
+def _service(proc, snap, cfg):
+    writable = (cfg.get("_writable") or {})
+    cmd = (cfg.get("_cmdline") or {})
+    for s in snap.services:
+        if s.pid != proc.pid:
+            continue
+        why = autostart_concern(s.binary or s.binary_registry, writable, cmd)
+        if why:
+            yield (f"Runs as service '{s.name}', and {why}: {s.binary or s.binary_registry}",
+                   {"service": s.name, "binary": s.binary, "state": s.state})
+
+
+# --- system findings (not tied to one running process) -------------------------------------
+
+@dataclass
+class SystemFinding:
+    id: str
+    weight: int
+    reason: str
+    evidence: dict
+    pids: list[int]
+
+    def to_dict(self, config: dict) -> dict:
+        return {"id": self.id, "weight": self.weight, "severity": severity(self.weight, config),
+                "reason": self.reason, "evidence": self.evidence, "pids": self.pids}
+
+
+def system_findings(snap: Snapshot, config: dict) -> list[SystemFinding]:
+    """Persistence that doesn't belong to one running process: suspicious Run/RunOnce
+    values and services (the program may not be running at capture time)."""
+    rules = config.get("rules") or {}
+    cfg = rules.get("system_persistence") or {}
+    if not cfg.get("enabled", True):
+        return []
+    writable, cmd = rules.get("user_writable_path") or {}, rules.get("suspicious_cmdline") or {}
+    images = {}
+    for p in snap.processes.values():
+        img = _process_image(p)
+        if img:
+            images.setdefault(img, []).append(p.pid)
+    out = []
+    for a in snap.autostarts:
+        why = autostart_concern(a.data, writable, cmd)
+        if not why:
+            continue
+        target = program_path(a.data)
+        pids = images.get(target, []) if target else []
+        where = "each logon of that user" if a.user_hive else "every boot"
+        running = (f" (running: PID {', '.join(map(str, pids))})" if pids
+                   else " (not running at capture time)")
+        out.append(SystemFinding(
+            "autostart_run_key", int(cfg.get("run_key_weight", 30)),
+            f"Autostart entry '{a.name}' runs at {where} and {why}: {a.data.strip(chr(34))}"
+            f"{running}",
+            {"key": a.key, "name": a.name, "data": a.data, "last_write": a.last_write,
+             "program": target}, pids))
+    for s in snap.services:
+        why = autostart_concern(s.binary or s.binary_registry, writable, cmd)
+        if not why:
+            continue
+        out.append(SystemFinding(
+            "suspicious_service", int(cfg.get("service_weight", 35)),
+            f"Service '{s.name}' ({s.state or 'state unknown'}, {s.start or ''}) {why}: "
+            f"{s.binary or s.binary_registry}",
+            {"service": s.name, "display": s.display, "binary": s.binary,
+             "binary_registry": s.binary_registry, "state": s.state, "start": s.start},
+            [s.pid] if s.pid else []))
+    out.sort(key=lambda f: -f.weight)
+    return out
+
+
 # --- engine ----------------------------------------------------------------------------
 
 @dataclass
@@ -569,6 +760,7 @@ class ScoreResult:
     findings: list[ProcessFinding]
     skipped_rules: dict[str, list[str]]  # rule id -> plugins that were missing
     config: dict
+    system: list = field(default_factory=list)  # SystemFinding
 
     def to_dict(self) -> dict:
         counts: dict[str, int] = {}
@@ -577,7 +769,8 @@ class ScoreResult:
             label = severity(f.score, self.config)
             counts[label] = counts.get(label, 0) + 1
             items.append({**f.to_dict(), "severity": label})
-        return {"summary": counts, "skipped_rules": self.skipped_rules, "findings": items}
+        return {"summary": counts, "skipped_rules": self.skipped_rules, "findings": items,
+                "system": [f.to_dict(self.config) for f in self.system]}
 
 
 def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
@@ -593,6 +786,11 @@ def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
         if missing:
             skipped[rule_id] = missing  # can't tell "clean" from "unchecked": say so
             continue
+        if rule_id in ("suspicious_service", "autostart_entry"):
+            cfg = {**cfg, "_writable": rule_cfgs.get("user_writable_path") or {},
+                   "_cmdline": rule_cfgs.get("suspicious_cmdline") or {}}
+            if rule_id == "autostart_entry":
+                cfg.setdefault("folders", cfg["_writable"].get("folders"))
         active.append((r, cfg))
 
     sensitive = config.get("sensitive_processes") or {}
@@ -624,4 +822,4 @@ def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
         findings.append(finding)
 
     findings.sort(key=lambda f: (-f.score, f.process.pid))
-    return ScoreResult(findings, skipped, config)
+    return ScoreResult(findings, skipped, config, system_findings(snap, config))

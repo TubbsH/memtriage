@@ -185,12 +185,31 @@ pre {{ background-color: #f6f7f9; border: 1px solid #e3e7eb; padding: 8px;
                 f"<td class='num'>{e(f.process.ppid)}</td><td>{top}</td></tr>")
         add("</table>")
 
+    # --- system findings ------------------------------------------------------------------
+    if scores.system:
+        add("<h2>System findings</h2><p class='muted'>Persistence that doesn't belong to one "
+            "running process (the program may not be running at capture time).</p>"
+            "<table cellspacing='0' cellpadding='4'><tr><th>Severity</th><th>Finding</th>"
+            "<th>Where</th></tr>")
+        for sf in scores.system:
+            where = sf.evidence.get("key") or sf.evidence.get("service") or ""
+            if sf.evidence.get("last_write"):
+                where += f" (last written {sf.evidence['last_write']})"
+            add(f"<tr><td>{_badge(severity(sf.weight, config))}</td><td>{e(sf.reason)}</td>"
+                f"<td class='mono wrap'>{e(where)}</td></tr>")
+        add("</table>")
+
     # --- per process ----------------------------------------------------------------------
     gone_all = {d["original"] for d in deleted_files(case_root)}
     iocs: dict[str, set] = {"YARA rules matched": set(),
                             "SHA-256 (extracted files)": set(), "Bitcoin addresses": set(),
                             ".onion addresses": set(), "Outside IP addresses": set(),
                             "Program paths": set()}
+    for sf in scores.system:
+        if sf.evidence.get("program"):
+            iocs["Program paths"].add(sf.evidence["program"])
+        elif sf.evidence.get("binary"):
+            iocs["Program paths"].add(sf.evidence["binary"])
     for f in flagged:
         p = f.process
         sev = severity(f.score, config)

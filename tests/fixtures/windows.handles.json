@@ -1,0 +1,32 @@
+[
+ {
+  "PID": 4,
+  "Process": "System",
+  "Offset": 1,
+  "HandleValue": 4,
+  "Type": "Process",
+  "GrantedAccess": 2097151,
+  "Name": "lsass.exe Pid 900",
+  "__children": []
+ },
+ {
+  "PID": 4242,
+  "Process": "powershell.exe",
+  "Offset": 2,
+  "HandleValue": 8,
+  "Type": "Mutant",
+  "GrantedAccess": 2031617,
+  "Name": "PSReadlineHistoryFileMutex",
+  "__children": []
+ },
+ {
+  "PID": 3120,
+  "Process": "explorer.exe",
+  "Offset": 3,
+  "HandleValue": 12,
+  "Type": "File",
+  "GrantedAccess": 1179785,
+  "Name": "\\Device\\HarddiskVolume3\\Windows",
+  "__children": []
+ }
+]

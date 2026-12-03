@@ -13,16 +13,20 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 from memtriage.models import (
+    AutostartEntry,
     Connection,
     ExtractedExecutable,
     Ghosting,
+    HandleRef,
     HollowingNote,
     InjectedRegion,
     Masquerade,
     Module,
     Process,
+    Service,
     Snapshot,
 )
+from memtriage.volrunner import RUNKEY_PLUGINS
 
 # Values Volatility prints for "no data" in string columns.
 _ABSENT = {"", "N/A", "-", "Disabled", "Error outputting to file"}
@@ -294,6 +298,63 @@ def build_processes(raw_dir: Path) -> dict[int, Process]:
     )
 
 
+_TARGET = re.compile(r"^(?P<name>.*?) Pid (?P<pid>\d+)$")
+
+
+def parse_handles(rows: Iterable[dict]) -> tuple[list[HandleRef], list[HandleRef]]:
+    """(named mutexes, handles to other processes). Other handle types are not kept."""
+    mutexes, procs = [], []
+    for row in rows:
+        pid, kind, name = _int(row.get("PID")), _str(row.get("Type")), _str(row.get("Name"))
+        if pid is None or not name:
+            continue
+        process = _str(row.get("Process")) or ""
+        if kind == "Mutant":
+            mutexes.append(HandleRef(pid, process, "Mutant", name, _int(row.get("GrantedAccess"))))
+        elif kind == "Process":
+            m = _TARGET.match(name)
+            target, target_pid = (m.group("name"), int(m.group("pid"))) if m else (name, None)
+            if target_pid == pid:
+                continue  # a process's handle to itself
+            procs.append(HandleRef(pid, process, "Process", target,
+                                   _int(row.get("GrantedAccess")), target_pid))
+    return mutexes, procs
+
+
+def parse_svcscan(rows: Iterable[dict]) -> list[Service]:
+    out, seen = [], set()
+    for row in rows:
+        name = _str(row.get("Name"))
+        if not name or name in seen:  # svcscan can report a service record twice
+            continue
+        seen.add(name)
+        out.append(Service(name=name, display=_str(row.get("Display")),
+                           state=_str(row.get("State")), start=_str(row.get("Start")),
+                           pid=_int(row.get("PID")), binary=_str(row.get("Binary")),
+                           binary_registry=_str(row.get("Binary (Registry)")),
+                           dll=_str(row.get("Dll")), type=_str(row.get("Type"))))
+    return out
+
+
+def parse_runkeys(rows: Iterable[dict]) -> list[AutostartEntry]:
+    """Values under Run/RunOnce keys (key rows themselves are skipped)."""
+    out, seen = [], set()
+    for row in rows:
+        name, kind = _str(row.get("Name")), _str(row.get("Type"))
+        if not name or kind in (None, "Key"):
+            continue
+        key = str(row.get("Key") or "")
+        data = str(row.get("Data") or "").strip()
+        ident = (key.lower(), name.lower(), data)
+        if ident in seen:
+            continue
+        seen.add(ident)
+        out.append(AutostartEntry(key=key, name=name, data=data,
+                                  last_write=_str(row.get("Last Write Time")),
+                                  user_hive="ntuser.dat" in key.lower()))
+    return out
+
+
 def _load_file_analyses(case_root: Path) -> list:
     from memtriage.fileinfo import load_all
     return load_all(case_root)
@@ -304,6 +365,7 @@ def build_snapshot(case_root: Path, plugin_ok: dict[str, bool] | None = None) ->
     raw = Path(case_root) / "raw"
     if plugin_ok is None:
         plugin_ok = {p.stem: True for p in raw.glob("*.json")}
+    handles = parse_handles(load_rows(raw / "handles.json"))
     return Snapshot(
         processes=build_processes(raw),
         regions=parse_malfind(load_rows(raw / "malfind.json"), case_root=Path(case_root)),
@@ -315,5 +377,10 @@ def build_snapshot(case_root: Path, plugin_ok: dict[str, bool] | None = None) ->
         executables=parse_executables(load_rows(raw / "executables.json"),
                                       case_root=Path(case_root)),
         files=_load_file_analyses(Path(case_root)),
+        mutexes=handles[0],
+        process_handles=handles[1],
+        services=parse_svcscan(load_rows(raw / "svcscan.json")),
+        autostarts=parse_runkeys(row for key in RUNKEY_PLUGINS
+                                 for row in load_rows(raw / f"{key}.json")),
         plugin_ok=plugin_ok,
     )

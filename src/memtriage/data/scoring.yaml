@@ -274,6 +274,48 @@ rules:
     max_weight: 40
     default_weight: 30
 
+  # --- Handles, services, autostart --------------------------------------------------
+  known_mutex:
+    enabled: true
+    weight: 35
+    description: The process holds a mutex known to be created by a malware family
+      (malware uses one to make sure only one copy runs).
+    # regular expression (matched against the name without Global\ / Local\) -> family
+    mutexes:
+      'MsWinZonesCacheCounterMutexA0?': WannaCry
+
+  lsass_access:
+    enabled: true
+    weight: 35
+    description: The process holds a handle to lsass.exe with the right to read its
+      memory, which is how credential-theft tools (Mimikatz and others) steal passwords.
+    access_mask: 0x10      # PROCESS_VM_READ (included in full access, 0x1fffff)
+    # Windows components that legitimately hold such handles
+    allowed: [system, csrss.exe, wininit.exe, lsass.exe, smss.exe, services.exe, lsm.exe,
+              svchost.exe, werfault.exe, msmpeng.exe, mssense.exe, wmiprvse.exe]
+
+  autostart_entry:
+    enabled: true
+    weight: 25             # the process's own program is in a Run/RunOnce key
+    folder_weight: 20      # a program in the process's (user-writable) folder is
+    description: The process's program, or another one in its user-writable folder, is
+      registered to start automatically (Run / RunOnce keys), a common way malware
+      survives a reboot. Uses the folders of user_writable_path.
+
+  suspicious_service:
+    enabled: true
+    weight: 30
+    description: The process runs as a Windows service whose program lives in a
+      user-writable folder, or whose command line starts a shell or script host.
+
+  # Not tied to one process (the program may not even be running): listed under
+  # "System findings". Uses the folders and allowed_names of user_writable_path and the
+  # patterns of suspicious_cmdline.
+  system_persistence:
+    enabled: true
+    run_key_weight: 30
+    service_weight: 35
+
   # --- Behavior --------------------------------------------------------------------
   suspicious_cmdline:
     enabled: true

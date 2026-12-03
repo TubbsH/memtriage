@@ -238,7 +238,14 @@ def test_rules_skipped_when_plugin_failed():
 
 
 def test_every_rule_has_config():
-    assert set(RULES) == set(load_config()["rules"])
+    from memtriage.scoring import CONFIG_SECTIONS
+    assert set(RULES) == set(load_config()["rules"]) - CONFIG_SECTIONS
+
+
+def test_config_sections_are_accepted_in_user_config(tmp_path):
+    cfg_file = tmp_path / "c.yaml"
+    cfg_file.write_text("rules:\n  system_persistence: {run_key_weight: 50}\n")
+    assert load_config(cfg_file)["rules"]["system_persistence"]["run_key_weight"] == 50
 
 
 def test_user_config_overrides(tmp_path):

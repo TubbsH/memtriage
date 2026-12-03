@@ -120,6 +120,25 @@ def case_events(loaded: LoadedCase) -> list[dict]:
             external=c.is_external, memory_image=image,
             **(flags(c.pid) if c.pid in findings else {})))
 
+    flagged_runs = {(sf.evidence.get("key"), sf.evidence.get("name")): sf
+                    for sf in loaded.scores.system if sf.id == "autostart_run_key"}
+    for a in snap.autostarts:
+        written = parse_time(a.last_write)
+        if not written:
+            continue
+        sf = flagged_runs.get((a.key, a.name))
+        extra = {}
+        if sf:
+            sev = severity(sf.weight, config)
+            extra = {"memtriage_severity": sev, "memtriage_reasons": [sf.reason],
+                     "tag": ["memtriage", f"memtriage_{sev}", "persistence"]}
+        events.append(_event(
+            written, "Registry Key Last Written",
+            f"Autostart value '{a.name}' in {a.key}: {a.data}"
+            + (f" [memtriage {extra['memtriage_severity'].upper()}]" if sf else ""),
+            "memtriage:registry:autostart", key=a.key, value_name=a.name, value_data=a.data,
+            memory_image=image, **extra))
+
     try:
         rows = json.loads((loaded.root / "raw" / "info.json").read_text("utf-8"))
         captured = parse_time({r.get("Variable"): r.get("Value") for r in rows}

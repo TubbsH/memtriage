@@ -139,6 +139,10 @@ def _print_scores(loaded: LoadedCase, top: int) -> None:
             print(f"        +{s.weight:<3} {s.reason}")
     if len(flagged) > top:
         print(f"\n  ... {len(flagged) - top} more in findings.json")
+    if result.system:
+        print(f"\nSystem findings (not tied to one running process): {len(result.system)}")
+        for sf in result.system:
+            print(f"   {sf.weight:>3}  {severity(sf.weight, config).upper():<8} {sf.reason}")
 
 
 def _load_or_exit(path: str, config: dict | None = None) -> LoadedCase:

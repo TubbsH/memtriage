@@ -1,0 +1,16 @@
+[
+ {
+  "Offset": 1,
+  "Order": 1,
+  "PID": 900,
+  "Start": "SERVICE_AUTO_START",
+  "State": "SERVICE_RUNNING",
+  "Type": "SERVICE_WIN32_SHARE_PROCESS",
+  "Name": "SamSs",
+  "Display": "Security Accounts Manager",
+  "Binary": "C:\\Windows\\system32\\lsass.exe",
+  "Binary (Registry)": "%SystemRoot%\\system32\\lsass.exe",
+  "Dll": null,
+  "__children": []
+ }
+]
