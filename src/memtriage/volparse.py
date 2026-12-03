@@ -382,8 +382,10 @@ def parse_schtasks(rows: Iterable[dict]) -> list[ScheduledTask]:
         name = _str(row.get("Task Name"))
         if not name:
             continue
-        trigger = " ".join(x for x in (_str(row.get("Trigger Type")),
-                                        _str(row.get("Trigger Description"))) if x)
+        kind, desc = _str(row.get("Trigger Type")), _str(row.get("Trigger Description"))
+        if kind and desc and desc.lower().startswith(kind.lower()):
+            kind = None  # "Logon" + "Logon trigger": the description says it already
+        trigger = ": ".join(x for x in (kind, desc) if x)
         action, args = _str(row.get("Action")), _str(row.get("Action Arguments"))
         ident = (_str(row.get("Key Name")), name, action, args)
         task = out.get(ident)

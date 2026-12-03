@@ -373,8 +373,9 @@ class CaseView(QWidget):
                     if isinstance(value, int):
                         item.setData(Qt.ItemDataRole.DisplayRole, value)
                     else:
-                        item.setText("" if value is None else str(value))
-                        item.setToolTip(item.text())
+                        text = "" if value is None else str(value)
+                        item.setText(text if len(text) <= 120 else text[:117] + "...")
+                        item.setToolTip(text)
                     if flagged:
                         item.setForeground(severity_color("high"))
                     widget.setItem(r, c, item)
