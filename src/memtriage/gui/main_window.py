@@ -49,6 +49,7 @@ from memtriage.quarantine import (
     restore_process,
 )
 from memtriage.scoring import default_config_text, load_config, severity
+from memtriage.timeline import safe_cell
 
 MAX_RECENT = 8
 
@@ -172,6 +173,8 @@ class MainWindow(QMainWindow):
         file.addSeparator()
         self._action(file, "Export &report…", self.export_report, "Ctrl+P",
                      needs_case=True)
+        self._action(file, "Export &timeline (Timesketch / Plaso)…", self.export_timeline,
+                     "Ctrl+T", needs_case=True)
         self._action(file, "&Export findings as CSV…", self.export_csv, "Ctrl+E",
                      needs_case=True)
         self._action(file, "Show case folder in &Explorer", self.show_in_explorer,
@@ -670,6 +673,39 @@ class MainWindow(QMainWindow):
         if answer == QMessageBox.StandardButton.Yes:
             self._open_path(out)
 
+    def export_timeline(self):
+        from memtriage.timeline import export_timeline
+        default = str(self.case.root / "timeline.jsonl")
+        path, chosen = QFileDialog.getSaveFileName(
+            self, "Export timeline", default,
+            "Timesketch JSONL (*.jsonl);;Plaso l2tcsv (*.csv)")
+        if not path:
+            return
+        out = Path(path)
+        fmt = "l2tcsv" if ("l2tcsv" in (chosen or "") or out.suffix.lower() == ".csv") \
+            else "jsonl"
+        merge = []
+        answer = QMessageBox.question(
+            self, "Merge a Plaso timeline?",
+            "Also merge a disk timeline from Plaso (psort -o json_line) or another "
+            "Timesketch JSONL file, so disk and memory events are in one timeline?")
+        if answer == QMessageBox.StandardButton.Yes:
+            plaso, _ = QFileDialog.getOpenFileName(
+                self, "Plaso json_line or Timesketch JSONL timeline", "",
+                "JSON lines (*.jsonl *.json *.txt);;All files (*)")
+            if plaso:
+                merge = [Path(plaso)]
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            ours, total = export_timeline(self.case, out, fmt=fmt, merge=merge)
+        except (OSError, ValueError) as exc:
+            QGuiApplication.restoreOverrideCursor()
+            QMessageBox.critical(self, "Export timeline", f"Could not write {out}:\n{exc}")
+            return
+        QGuiApplication.restoreOverrideCursor()
+        merged = f" (+{total - ours} from Plaso)" if total != ours else ""
+        self.statusBar().showMessage(f"Wrote {total} events to {out}{merged}")
+
     def _open_path(self, path: Path):
         if sys.platform == "win32":
             os.startfile(str(path))
@@ -688,9 +724,9 @@ class MainWindow(QMainWindow):
             for f in self.case.scores.findings:
                 p, sev = f.process, severity(f.score, self.case.config)
                 for s in f.signals or [None]:
-                    writer.writerow([f.score, sev, p.name, p.pid, p.ppid,
-                                     s.id if s else "", s.weight if s else "",
-                                     s.reason if s else ""])
+                    writer.writerow([safe_cell(v) for v in (
+                        f.score, sev, p.name, p.pid, p.ppid, s.id if s else "",
+                        s.weight if s else "", s.reason if s else "")])
         self.statusBar().showMessage(f"Exported {path}")
 
     def show_in_explorer(self):

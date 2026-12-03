@@ -431,3 +431,32 @@ def test_yara_tab_after_rescan(opened, monkeypatch, tmp_path):
     reasons = [opened.view.detail.signals.topLevelItem(i).text(2)
                for i in range(opened.view.detail.signals.topLevelItemCount())]
     assert "yara_match" in reasons
+
+
+# --- timeline export and CSV safety ----------------------------------------------------
+
+def test_export_timeline(opened, monkeypatch, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+    out = tmp_path / "t.jsonl"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        lambda *a, **k: (str(out), "Timesketch JSONL (*.jsonl)"))
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.No)
+    opened.export_timeline()
+    import json as _json
+    rows = [_json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert rows and all("datetime" in r and "timestamp_desc" in r for r in rows)
+    assert "Wrote" in opened.statusBar().currentMessage()
+
+
+def test_findings_csv_neutralizes_formulas(window, case_root, monkeypatch, tmp_path):
+    import json as _json
+    raw = case_root / "raw" / "pslist.json"
+    rows = _json.loads(raw.read_text())
+    rows[-1]["ImageFileName"] = "=HYPERLINK(1)"
+    raw.write_text(_json.dumps(rows))
+    window.open_case(case_root)
+    out = tmp_path / "f.csv"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    window.export_csv()
+    assert "'=HYPERLINK(1)" in out.read_text(encoding="utf-8")
+    assert ",=HYPERLINK" not in out.read_text(encoding="utf-8")

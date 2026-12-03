@@ -214,6 +214,21 @@ def cmd_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_timeline(args: argparse.Namespace) -> int:
+    from memtriage.timeline import export_timeline
+    loaded = _load_or_exit(args.case)
+    fmt = args.format
+    default_name = "timeline.csv" if fmt == "l2tcsv" else "timeline.jsonl"
+    out = Path(args.output) if args.output else loaded.root / default_name
+    for m in args.merge or []:
+        if not Path(m).is_file():
+            raise SystemExit(f"error: no timeline file at {m}")
+    ours, total = export_timeline(loaded, out, fmt=fmt, merge=[Path(m) for m in args.merge or []])
+    merged = f" (+{total - ours} merged)" if total != ours else ""
+    print(f"Wrote {total} events to {out}: {ours} from memtriage{merged}.")
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     from memtriage.report import build_report
     loaded = _load_or_exit(args.case, _load_config_or_exit(args.config))
@@ -410,6 +425,22 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--pid", type=int, action="append", help="process to restore (repeatable)")
     p.add_argument("--all", action="store_true", help="restore everything")
     p.set_defaults(func=cmd_restore)
+
+    p = sub.add_parser(
+        "timeline", help="export a Timesketch/Plaso timeline (optionally merged with Plaso)",
+        description="Write the case's timestamped events (process starts and exits, "
+                    "network connections, image capture time), with memtriage's scores, "
+                    "reasons and tags, as Timesketch JSONL or Plaso l2tcsv. --merge folds "
+                    "in a Plaso timeline (psort -o json_line) or Timesketch JSONL so disk "
+                    "and memory events share one sorted timeline.")
+    p.add_argument("case", help="case folder")
+    p.add_argument("-o", "--output", help="output file (default: CASE/timeline.jsonl or .csv)")
+    p.add_argument("--format", choices=["jsonl", "l2tcsv"], default=None,
+                   help="jsonl (Timesketch) or l2tcsv (Plaso CSV); default from the file "
+                        "extension, else jsonl")
+    p.add_argument("--merge", action="append", metavar="FILE",
+                   help="Plaso json_line or Timesketch JSONL timeline to merge (repeatable)")
+    p.set_defaults(func=cmd_timeline)
 
     p = sub.add_parser(
         "report", help="write a case report (HTML, or PDF with the [gui] extra)",

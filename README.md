@@ -114,6 +114,7 @@ memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list 
 memtriage restore case/ --all             # turn quarantined files back into raw files
 memtriage delete case/ --quarantined      # permanently delete (asks; --yes to skip)
 memtriage report case/ -o report.pdf      # case report, .html or .pdf (--all, --analyst)
+memtriage timeline case/ --merge disk.jsonl   # Timesketch JSONL (or .csv: Plaso l2tcsv)
 memtriage default-config > my.yaml        # start a custom scoring config
 memtriage plugins                         # list the Volatility plugins it runs
 ```
@@ -201,6 +202,36 @@ Bitcoin addresses (checksum-verified) and the shadow-copy deletion command, whic
 both `@WanaDecryptor@` processes to 100 and the dropper to 95.
 
 ![The Code tab: WannaCry's service-installation function, found through its CreateServiceA call and decompiled by Ghidra](docs/ghidra.png)
+
+## Timeline export (Plaso / Timesketch)
+
+`memtriage timeline` (or File → Export timeline… in the app) writes the case's
+timestamped events: process starts and exits, network connections and the moment the
+image was captured. Each flagged process's events carry its score, severity, reasons and
+tags (`memtriage_critical`, `yara:<rule>`), so you can filter for them.
+
+- **Timesketch JSONL** (`.jsonl`, the default): `message`, `datetime`, `timestamp_desc`
+  plus fields, ready to upload to [Timesketch](https://timesketch.org/).
+- **Plaso l2tcsv** (`.csv`): the same columns as `psort -o l2tcsv`, to sort and merge
+  with Plaso output in spreadsheets and existing scripts.
+- **Merge with a disk timeline:** `--merge` folds in a
+  [Plaso](https://github.com/log2timeline/plaso) timeline exported with
+  `psort -o json_line` (or any Timesketch JSONL), so disk and memory events land in one
+  chronologically sorted file:
+
+```
+psort -o json_line -w disk.jsonl disk.plaso                # on the Plaso side
+memtriage timeline case/ --merge disk.jsonl -o combined.jsonl
+```
+
+Text from the memory image (and merged events) can contain spreadsheet formulas, so CSV
+cells starting with `= + - @` are neutralized; the findings CSV export does the same.
+
+On the WannaCry image, the timeline replays the attack: the dropper starts at 19:21:30,
+launches `@WanaDecryptor@` at 19:22:02, which starts the renamed Tor client at 19:22:05,
+and the image is captured at 19:22:38. The formats follow Plaso's documented `json_line`
+and `l2tcsv` layouts and Timesketch's JSONL import fields; they have not yet been
+round-tripped through a live Plaso or Timesketch install.
 
 ## YARA
 
