@@ -10,6 +10,136 @@ every process by a suspicion score where each point comes with a plain-English r
 
 ![memtriage desktop app: ranked processes with the reasons and evidence for each score](docs/screenshot.png)
 
+**New to memory forensics?** Start with the [walkthrough](#new-to-memory-forensics-start-here).
+
+## New to memory forensics? Start here
+
+### The basic idea
+
+When a computer is running, everything it is doing lives in its memory (RAM): every open
+program, what it was started with, what it is connected to on the internet, even malware
+that never wrote itself to disk. You can save a copy of that memory to a file, called a
+**memory image** (`.raw`, `.mem`, `.vmem`, `.dmp`, usually as big as the computer's RAM).
+
+That image holds thousands of details. [Volatility](https://github.com/volatilityfoundation/volatility3)
+can pull them out, but it gives you raw tables, and you have to know what "suspicious"
+looks like. **memtriage does that part:** it runs Volatility, checks the results against
+a list of warning signs, and ranks every running program from 0 to 100 with the reasons
+in plain English.
+
+### What it's for
+
+- **"Is this computer infected?"** A machine acts strangely: capture its memory and see
+  what stands out and where to look first.
+- **Responding to an attack.** Find which programs are the malware, how they started (the
+  parent chain), what they connected to and when, and keep copies of the malware for
+  further analysis.
+- **Handing off evidence.** The case report (PDF/HTML) and timeline give a manager,
+  client or another analyst a clear record, including file fingerprints and a log of
+  everything done with the evidence.
+- **One full timeline.** Combine memtriage's memory timeline with a disk timeline from
+  Plaso to see the whole incident in order.
+- **Learning.** Run it on public practice images to see what real attacks look like in
+  memory.
+
+What it is **not**: it does not protect a live computer or remove malware from it. It
+only reads a memory image and reports. Cleaning the actual machine is a separate job
+(antivirus/EDR, reinstalling Windows, ...).
+
+### 1. Install
+
+Download `memtriage-<version>-windows-x64.zip` from
+[Releases](https://github.com/TubbsH/memtriage/releases/latest), unzip it anywhere, and
+run **`memtriage.exe`**. Nothing else to install. (For the optional Ghidra feature in
+step 7 you also need [Ghidra](https://github.com/NationalSecurityAgency/ghidra) 12+ and a
+Java 25+ JDK.)
+
+### 2. Get a memory image
+
+- **For practice**, two free public images work well:
+  - [MemLabs Lab 1](https://github.com/teambi0s/MemLabs): a normal Windows 7 computer,
+    good for seeing what "clean" looks like.
+  - The WannaCry image from the [University of Zaragoza memory forensics
+    course](https://webdiis.unizar.es/~ricardo/sbc-2022/malware-memory-forensics/): a
+    Windows 7 computer infected with ransomware. It contains real malware: see
+    [safety](#safety-habits) first.
+- **On a real case**, capture the suspect computer's RAM with a free tool such as
+  DumpIt, WinPmem or Magnet RAM Capture, or use a virtual machine's memory file
+  (`.vmem`).
+
+### 3. Analyze it
+
+1. Click **Analyze a memory image…** (or drag the file onto the window).
+2. Pick the image; memtriage suggests a folder to save results in (the *case folder*).
+3. Leave the defaults (the **Ghidra** box is optional and slower) and click **Analyze**.
+4. Watch each step tick off. The first time for each Windows version, Volatility
+   downloads symbol files from Microsoft, so it needs internet once. A 1 GB image takes
+   about a minute or two.
+
+### 4. Read the results
+
+- **The colored buttons** at the top (critical / high / medium / low) show counts;
+  clicking one filters the list.
+- **Each row** is a running program with its score, severity and top reason. Click it to
+  see the details on the right:
+  - **Why:** every reason it scored points, e.g. "Runs from a user-writable folder",
+    "Extracted code contains a Bitcoin address", "YARA rule MT_WannaCry_Ransomware matched".
+  - **Details:** what started it, its command line, where it ran from.
+  - **Memory, Network, Hidden DLLs, Children:** the supporting evidence.
+  - **Code:** what's inside the program file: imports, text strings, YARA matches and
+    Ghidra's decompiled code.
+- **A yellow bar** lists checks that couldn't run; a clean result for those means nothing.
+
+A high score means **"look here first"**, not "definitely malware". On MemLabs Lab 1 only
+one program gets a LOW score; on the WannaCry image the ransomware programs score 100.
+
+### 5. Deal with the extracted malware
+
+memtriage saves copies of suspicious programs' code into the case folder as evidence.
+Those copies are real malware, so it then asks whether to **quarantine** them:
+
+- **Quarantine** scrambles them so they can't run and antivirus won't delete your
+  evidence. You can still view them, and restore them.
+- **Delete…** removes them for good when you're done, keeping their fingerprints
+  (SHA-256) and analysis.
+
+Both only touch files in your case folder, never the original computer.
+
+### 6. Share what you found
+
+- **File → Export report…** (`Ctrl+P`): a PDF or HTML report with a summary, ranked
+  findings, details for each suspicious program, indicators to search for elsewhere and
+  the evidence log.
+- **File → Export timeline…** (`Ctrl+T`): every event in time order, for Timesketch or
+  next to a Plaso disk timeline.
+
+### 7. Go deeper (optional)
+
+- **Ghidra (reverse engineering):** in a program's **Code** tab, click **Analyze with
+  Ghidra** to see which functions do dangerous things (install a service, delete files)
+  and their decompiled code.
+- **YARA (malware signatures):** memtriage ships a few rules. For broad coverage,
+  download a community rule set such as [YARA Forge](https://yarahq.github.io/) and set
+  it under **Tools → YARA rules folder…** to have known malware families named
+  automatically.
+
+### Safety habits
+
+- Images from real cases (and the WannaCry practice image) contain live malware. Work in
+  a folder your antivirus skips, ideally inside a virtual machine.
+- Quarantine what you keep; delete what you no longer need.
+- Never run a file from a case folder.
+
+### A good first exercise
+
+1. Analyze MemLabs Lab 1 and notice how quiet it is.
+2. Analyze the WannaCry image. Click `@WanaDecryptor@` and read its **Why** tab.
+3. Open the **Process tree** tab and follow `explorer.exe → ed01eb… → @WanaDecryptor@ →
+   taskhsvc.exe`: that's how the infection unfolded.
+4. Export a PDF report and a timeline and open both. The timeline replays the attack:
+   the dropper starts at 19:21:30, launches the decryptor at 19:22:02, which starts the
+   Tor client at 19:22:05; the memory was captured at 19:22:38.
+
 ## How it works
 
 ```
