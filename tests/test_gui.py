@@ -505,3 +505,33 @@ def test_lookup_flow(opened, monkeypatch):
     reasons = [opened.view.detail.signals.topLevelItem(i).text(2)
                for i in range(opened.view.detail.signals.topLevelItemCount())]
     assert "reputation" in reasons
+
+
+# --- MITRE ATT&CK ----------------------------------------------------------------------
+
+def test_attack_tab_and_layer_export(opened, monkeypatch, tmp_path):
+    import json
+
+    view = opened.view
+    assert view.tabs.tabText(view.tab_attack).startswith("ATT&&CK (")
+    tactics = [view.attack.topLevelItem(i).text(0) for i in range(view.attack.topLevelItemCount())]
+    assert tactics[0] == "Defense Evasion" or "Execution" in tactics
+    found = None
+    for i in range(view.attack.topLevelItemCount()):
+        top = view.attack.topLevelItem(i)
+        for j in range(top.childCount()):
+            if top.child(j).text(0) == "T1014":
+                found = top.child(j)
+    assert found is not None and found.text(1) == "Rootkit"
+    view._attack_activated(found, 0)                           # opens the hidden process
+    assert view.current_pid() == 5555
+
+    view.select_pid(4242)
+    cols = [opened.view.detail.signals.topLevelItem(i).text(3)
+            for i in range(opened.view.detail.signals.topLevelItemCount())]
+    assert "T1055, T1620" in cols
+
+    out = tmp_path / "layer.json"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    opened.export_attack_layer()
+    assert json.loads(out.read_text())["domain"] == "enterprise-attack"

@@ -17,6 +17,7 @@ from pathlib import Path
 
 import yaml
 
+from memtriage.attack import techniques_for
 from memtriage.models import Process, ProcessFinding, Signal, Snapshot
 
 # EPROCESS.ImageFileName holds only the first 14 characters of a process name, so
@@ -742,10 +743,12 @@ class SystemFinding:
     reason: str
     evidence: dict
     pids: list[int]
+    attack: list[str] = field(default_factory=list)
 
     def to_dict(self, config: dict) -> dict:
         return {"id": self.id, "weight": self.weight, "severity": severity(self.weight, config),
-                "reason": self.reason, "evidence": self.evidence, "pids": self.pids}
+                "reason": self.reason, "evidence": self.evidence, "pids": self.pids,
+                "attack": self.attack}
 
 
 def system_findings(snap: Snapshot, config: dict) -> list[SystemFinding]:
@@ -788,6 +791,8 @@ def system_findings(snap: Snapshot, config: dict) -> list[SystemFinding]:
             {"service": s.name, "display": s.display, "binary": s.binary,
              "binary_registry": s.binary_registry, "state": s.state, "start": s.start},
             [s.pid] if s.pid else []))
+    for f in out:
+        f.attack = techniques_for(f.id, f.evidence)
     out.sort(key=lambda f: -f.weight)
     return out
 
@@ -856,14 +861,15 @@ def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
                 if "weight_override" in evidence:  # rules with per-group weights
                     evidence = dict(evidence)
                     w = int(evidence.pop("weight_override"))
+                attack = techniques_for(r.id, evidence, cfg)
                 if boosted:
                     evidence = {**evidence, "base_weight": w, "multiplier": multiplier}
                     reason = (f"{reason} [x{multiplier:g}: {proc.name} is a sensitive "
                               f"process]")
                     finding.signals.append(Signal(r.id, round(w * multiplier), reason,
-                                                  evidence))
+                                                  evidence, attack))
                 else:
-                    finding.signals.append(Signal(r.id, w, reason, evidence))
+                    finding.signals.append(Signal(r.id, w, reason, evidence, attack))
         finding.signals.sort(key=lambda s: -s.weight)
         findings.append(finding)
 

@@ -136,12 +136,13 @@ class ProcessDetail(QWidget):
 
         # "Why" tab: signals + evidence of the selected one
         self.signals = QTreeWidget()
-        self.signals.setHeaderLabels(["Weight", "Reason", "Rule"])
+        self.signals.setHeaderLabels(["Weight", "Reason", "Rule", "ATT&CK"])
         self.signals.setRootIsDecorated(False)
         self.signals.setWordWrap(True)
         self.signals.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         self.signals.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.signals.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.signals.header().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         self.signals.header().setStretchLastSection(False)
         self.evidence = QPlainTextEdit(readOnly=True)
         self.evidence.setFont(mono_font())
@@ -250,9 +251,12 @@ class ProcessDetail(QWidget):
             weight = f"+{s.weight}"
             if s.evidence.get("multiplier"):
                 weight += f"  ({s.evidence['base_weight']}×{s.evidence['multiplier']:g})"
-            item = QTreeWidgetItem([weight, s.reason, s.id])
+            item = QTreeWidgetItem([weight, s.reason, s.id, ", ".join(s.attack)])
             item.setData(0, Qt.ItemDataRole.UserRole, s.evidence)
             item.setToolTip(1, s.reason)
+            if s.attack:
+                from memtriage.attack import name as technique_name
+                item.setToolTip(3, "\n".join(f"{t}: {technique_name(t)}" for t in s.attack))
             item.setFont(0, mono_font())
             self.signals.addTopLevelItem(item)
         self.evidence.clear()

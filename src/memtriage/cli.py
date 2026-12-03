@@ -136,13 +136,16 @@ def _print_scores(loaded: LoadedCase, top: int) -> None:
         print(f"\n  {f.score:>3}  {severity(f.score, config).upper():<8} "
               f"{f.process.name} (PID {f.process.pid})")
         for s in f.signals:
-            print(f"        +{s.weight:<3} {s.reason}")
+            tech = f"  [{', '.join(s.attack)}]" if s.attack else ""
+            print(f"        +{s.weight:<3} {s.reason}{tech}")
     if len(flagged) > top:
         print(f"\n  ... {len(flagged) - top} more in findings.json")
     if result.system:
         print(f"\nSystem findings (not tied to one running process): {len(result.system)}")
         for sf in result.system:
-            print(f"   {sf.weight:>3}  {severity(sf.weight, config).upper():<8} {sf.reason}")
+            tech = f"  [{', '.join(sf.attack)}]" if sf.attack else ""
+            print(f"   {sf.weight:>3}  {severity(sf.weight, config).upper():<8} {sf.reason}"
+                  f"{tech}")
 
 
 def _load_or_exit(path: str, config: dict | None = None) -> LoadedCase:
@@ -442,6 +445,26 @@ def _print_lookups(files) -> None:
             print(f"  {f.pid:>6} {f.file.rsplit('/', 1)[-1]}: {'; '.join(parts)}")
 
 
+def cmd_attack(args: argparse.Namespace) -> int:
+    from memtriage import attack
+
+    loaded = _load_or_exit(args.case, _load_config_or_exit(args.config))
+    techniques = attack.observed(loaded.scores, min_score=args.min_score)
+    if not techniques:
+        print("No ATT&CK techniques: nothing flagged.")
+    for o in techniques:
+        print(f"  {o.technique:<10} {o.name}")
+        print(f"             {', '.join(o.tactics)} | top score {o.score} | "
+              f"PIDs {', '.join(map(str, o.pids)) or '-'}")
+    if args.output:
+        image = Path(loaded.manifest.get("image", {}).get("path", "")).name or loaded.root.name
+        out = attack.write_layer(loaded.scores, Path(args.output), f"memtriage: {image}",
+                                 f"Techniques suggested by memtriage's evidence in {image}.")
+        print(f"\nATT&CK Navigator layer written to {out} (open it at "
+              "https://mitre-attack.github.io/attack-navigator/ -> Open Existing Layer).")
+    return 0
+
+
 def cmd_default_config(_args: argparse.Namespace) -> int:
     sys.stdout.write(default_config_text())
     return 0
@@ -600,6 +623,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help="don't ask before sending")
     p.add_argument("--top", type=int, default=10, help="flagged processes to print")
     p.set_defaults(func=cmd_lookup)
+
+    p = sub.add_parser(
+        "attack", help="list the MITRE ATT&CK techniques the evidence suggests",
+        description="List the ATT&CK techniques mapped from flagged processes and system "
+                    "findings. With -o, also write an ATT&CK Navigator layer (JSON).")
+    p.add_argument("case", help="case folder")
+    p.add_argument("-o", "--output", help="write an ATT&CK Navigator layer to this .json")
+    p.add_argument("--config", help="scoring.yaml to merge over the defaults")
+    p.add_argument("--min-score", type=int, default=1,
+                   help="only processes scoring at least this (default 1: all flagged)")
+    p.set_defaults(func=cmd_attack)
 
     p = sub.add_parser("default-config", help="print the default scoring.yaml to customize")
     p.set_defaults(func=cmd_default_config)

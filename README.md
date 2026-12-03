@@ -89,6 +89,10 @@ Java 25+ JDK.)
   - **Code:** what's inside the program file: imports, text strings, YARA matches and
     Ghidra's decompiled code.
 - **A yellow bar** lists checks that couldn't run; a clean result for those means nothing.
+- **The ATT&CK tab** groups the evidence by attacker goal (persistence, defense evasion,
+  impact, ...) using MITRE ATT&CK, the standard catalog of attacker techniques. Each
+  reason in the Why tab also shows its technique ID, e.g. `T1486` (Data Encrypted for
+  Impact).
 
 A high score means **"look here first"**, not "definitely malware". On MemLabs Lab 1 only
 one program gets a LOW score; on the WannaCry image the ransomware programs score 100.
@@ -112,6 +116,8 @@ Both only touch files in your case folder, never the original computer.
   the evidence log.
 - **File → Export timeline…** (`Ctrl+T`): every event in time order, for Timesketch or
   next to a Plaso disk timeline.
+- **File → Export ATT&CK Navigator layer…**: a map of the techniques found, to open in
+  MITRE's ATT&CK Navigator and share with other analysts.
 
 ### 7. Go deeper (optional)
 
@@ -293,6 +299,7 @@ memtriage extract case/ --pid 4242       # extract more process executables from
 memtriage files case/ --ghidra            # analyze extracted files; --ghidra adds Ghidra
 memtriage files case/ --yara D:\rules      # re-scan with your own YARA rules too
 memtriage lookup case/ --pid 4242         # hash lookups on VirusTotal / MalwareBazaar (opt-in)
+memtriage attack case/ -o layer.json      # MITRE ATT&CK techniques + Navigator layer
 memtriage quarantine case/                # defang extracted files of high+ processes
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
 memtriage restore case/ --all             # turn quarantined files back into raw files
@@ -323,6 +330,8 @@ Example output:
 
 Every rule and weight lives in [`scoring.yaml`](src/memtriage/data/scoring.yaml). A process's
 score is the sum of the rules that fire, capped at 100: 70+ critical, 40+ high, 20+ medium.
+Every signal is also tagged with the MITRE ATT&CK techniques it suggests (see
+[MITRE ATT&CK mapping](#mitre-attck-mapping)).
 If a plugin a rule depends on fails, the rule is reported as *not checked* rather than
 silently treated as clean.
 
@@ -397,6 +406,49 @@ Bitcoin addresses (checksum-verified) and the shadow-copy deletion command, whic
 both `@WanaDecryptor@` processes to 100 and the dropper to 95.
 
 ![The Code tab: WannaCry's service-installation function, found through its CreateServiceA call and decompiled by Ghidra](docs/ghidra.png)
+
+## MITRE ATT&CK mapping
+
+[MITRE ATT&CK](https://attack.mitre.org/) is the shared catalog of attacker techniques
+that detection tools, threat reports and incident responders use. memtriage tags every
+signal with the techniques its evidence points to, so findings read the way a security
+team expects:
+
+| Evidence | Technique |
+|---|---|
+| Injected PE / RWX code, hidden DLLs | T1055 Process Injection (.001 DLL injection, .012 hollowing), T1620 Reflective Code Loading |
+| Hidden process (unlinked from the active list) | T1014 Rootkit |
+| Lookalike names, system processes in the wrong place or with the wrong parent | T1036.005 Match Legitimate Resource Name or Location; PEB spoofing T1036 |
+| `invoice.pdf.exe` | T1036.007 Double File Extension |
+| Encoded / hidden-window / download PowerShell | T1059.001, T1027.010, T1564.003, T1105 |
+| regsvr32 / mshta / rundll32 script tricks | T1218.010 / .005 / .011 |
+| lsass memory handle | T1003.001 LSASS Memory |
+| Run keys, services | T1547.001, T1543.003 |
+| Shadow-copy deletion, ransom notes, Bitcoin addresses, file-encryption APIs | T1490 Inhibit System Recovery, T1486 Data Encrypted for Impact |
+| Tor ports and `.onion` addresses, Metasploit ports | T1090.003 Multi-hop Proxy, T1571 Non-Standard Port |
+| Office app starting a shell | T1566.001 Spearphishing Attachment, T1204.002 Malicious File |
+
+YARA, reputation and known-mutex signals name a malware family rather than a behavior, so
+they carry no technique. A mapping says what the evidence is *consistent with*, not that a
+technique was proven. The full mapping is in [`attack.py`](src/memtriage/attack.py); to
+change a rule's techniques, set `attack: [T1234, ...]` under that rule in your scoring
+config (an empty list turns it off).
+
+Where it shows up: the **ATT&CK** tab in the app (tactic → technique → evidence;
+double-click to jump to the process), a technique column in the Why tab and the CSV
+export, an ATT&CK section in the case report, and `findings.json`.
+
+```
+memtriage attack case/                    # list techniques by tactic
+memtriage attack case/ -o layer.json      # also write an ATT&CK Navigator layer
+```
+
+The layer opens in the [ATT&CK Navigator](https://mitre-attack.github.io/attack-navigator/)
+(Open Existing Layer → Upload from local): observed techniques are colored by the highest
+process score they were seen in, with the evidence as each technique's comment. On the
+WannaCry image the map covers execution (T1204.002), persistence (T1547.001 Run key,
+T1543.003), defense evasion (T1036.007, T1222.001 `icacls /grant Everyone:F`),
+command and control (T1090.003 Tor, T1105) and impact (T1486, T1490).
 
 ## Timeline export (Plaso / Timesketch)
 
@@ -591,6 +643,7 @@ windowed app ran Volatility through the bundled runner with no console window.
 - [x] Standalone Windows build (PyInstaller) and release workflow
 - [x] Optional Ghidra (PyGhidra) stage for extracted files
 - [x] Fingerprint lookups (VirusTotal, MalwareBazaar, imphash)
+- [x] MITRE ATT&CK mapping and Navigator layer export
 
 ## License
 

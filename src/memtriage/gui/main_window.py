@@ -178,6 +178,8 @@ class MainWindow(QMainWindow):
                      "Ctrl+T", needs_case=True)
         self._action(file, "&Export findings as CSV…", self.export_csv, "Ctrl+E",
                      needs_case=True)
+        self._action(file, "Export ATT&&CK &Navigator layer…", self.export_attack_layer,
+                     needs_case=True)
         self._action(file, "Show case folder in &Explorer", self.show_in_explorer,
                      needs_case=True)
         self._action(file, "&Close case", self.close_case, "Ctrl+W", needs_case=True)
@@ -825,14 +827,30 @@ class MainWindow(QMainWindow):
         with open(path, "w", newline="", encoding="utf-8") as fh:
             writer = csv.writer(fh)
             writer.writerow(["score", "severity", "process", "pid", "ppid", "rule", "weight",
-                             "reason"])
+                             "reason", "attack"])
             for f in self.case.scores.findings:
                 p, sev = f.process, severity(f.score, self.case.config)
                 for s in f.signals or [None]:
                     writer.writerow([safe_cell(v) for v in (
                         f.score, sev, p.name, p.pid, p.ppid, s.id if s else "",
-                        s.weight if s else "", s.reason if s else "")])
+                        s.weight if s else "", s.reason if s else "",
+                        " ".join(s.attack) if s else "")])
         self.statusBar().showMessage(f"Exported {path}")
+
+    def export_attack_layer(self):
+        from memtriage.attack import write_layer
+
+        default = str(self.case.root / "attack_layer.json")
+        path, _ = QFileDialog.getSaveFileName(self, "Export ATT&CK Navigator layer", default,
+                                              "ATT&CK Navigator layer (*.json)")
+        if not path:
+            return
+        image = Path(self.case.manifest.get("image", {}).get("path", "")).name or \
+            self.case.root.name
+        write_layer(self.case.scores, Path(path), f"memtriage: {image}",
+                    f"Techniques suggested by memtriage's evidence in {image}.")
+        self.statusBar().showMessage(f"Exported {path}. Open it in the ATT&CK Navigator "
+                                     "(Open Existing Layer → Upload from local).")
 
     def show_in_explorer(self):
         root = str(self.case.root)

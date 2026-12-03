@@ -168,11 +168,32 @@ class CaseView(QWidget):
             "or launch shells. The program may not even be running at capture time."))
         sys_lay.addWidget(self.system, 1)
 
+        # MITRE ATT&CK: tactic -> technique -> evidence
+        self.attack = QTreeWidget()
+        self.attack.setHeaderLabels(["Tactic / technique", "Name / evidence", "PIDs",
+                                     "Top score"])
+        self.attack.setWordWrap(True)
+        self.attack.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.attack.header().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self.attack.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.attack.header().setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        self.attack.header().setStretchLastSection(False)
+        self.attack.itemActivated.connect(self._attack_activated)
+        attack_tab = QWidget()
+        att_lay = QVBoxLayout(attack_tab)
+        att_lay.addWidget(plain_label(
+            "MITRE ATT&CK techniques the evidence suggests, by tactic. A mapping says what "
+            "the evidence is consistent with, not that the technique was proven. "
+            "Double-click a technique to open its first process; File → Export ATT&CK "
+            "Navigator layer saves the map for the ATT&CK Navigator."))
+        att_lay.addWidget(self.attack, 1)
+
         self.tabs = QTabWidget()
         self.tabs.addTab(split, "Findings")
         self.tabs.addTab(tree_tab, "Process tree")
         self.tabs.addTab(self.plugins, "Plugins")
         self.tab_system = self.tabs.addTab(system_tab, "System")
+        self.tab_attack = self.tabs.addTab(attack_tab, "ATT&&CK")
 
         layout = QVBoxLayout(self)
         layout.addLayout(summary)
@@ -215,6 +236,7 @@ class CaseView(QWidget):
         self._fill_tree(case)
         self._fill_plugins(plugins)
         self._fill_system(case)
+        self._fill_attack(case)
         if selected is None or not self.select_pid(selected, switch_tab=False):
             self._select_first()
         self._update_empty()
@@ -268,6 +290,42 @@ class CaseView(QWidget):
                 self.system.setItem(r, c, item)
         self.system.resizeRowsToContents()
         self.tabs.setTabText(self.tab_system, f"System ({len(items)})" if items else "System")
+
+    def _fill_attack(self, case: LoadedCase):
+        from memtriage.attack import TACTIC_ORDER, observed
+
+        self.attack.clear()
+        techniques = observed(case.scores)
+        by_tactic: dict[str, list] = {}
+        for o in techniques:
+            for tac in o.tactics or ("other",):
+                by_tactic.setdefault(tac, []).append(o)
+        order = sorted(by_tactic, key=lambda t: TACTIC_ORDER.index(t)
+                       if t in TACTIC_ORDER else 99)
+        for tac in order:
+            top = QTreeWidgetItem([tac.replace("-", " ").title(), "", "", ""])
+            font = top.font(0)
+            font.setBold(True)
+            top.setFont(0, font)
+            for o in by_tactic[tac]:
+                item = QTreeWidgetItem([o.technique, o.name, ", ".join(map(str, o.pids)),
+                                        str(o.score)])
+                item.setFont(0, mono_font())
+                item.setData(0, Qt.ItemDataRole.UserRole, o.pids[0] if o.pids else None)
+                for reason in o.reasons[:20]:
+                    child = QTreeWidgetItem(["", reason, "", ""])
+                    child.setToolTip(1, reason)
+                    item.addChild(child)
+                top.addChild(item)
+            self.attack.addTopLevelItem(top)
+            top.setExpanded(True)
+        self.tabs.setTabText(self.tab_attack, f"ATT&&CK ({len(techniques)})" if techniques
+                             else "ATT&&CK")
+
+    def _attack_activated(self, item, _column):
+        pid = item.data(0, Qt.ItemDataRole.UserRole)
+        if pid is not None:
+            self.select_pid(pid)
 
     def _fill_plugins(self, plugins: list[dict]):
         self.plugins.setRowCount(len(plugins))

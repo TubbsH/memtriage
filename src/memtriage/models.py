@@ -272,6 +272,7 @@ class Signal:
     weight: int
     reason: str
     evidence: dict = field(default_factory=dict)
+    attack: list[str] = field(default_factory=list)  # MITRE ATT&CK technique IDs
 
 
 @dataclass

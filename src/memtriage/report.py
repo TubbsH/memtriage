@@ -222,6 +222,24 @@ pre {{ background-color: #f6f7f9; border: 1px solid #e3e7eb; padding: 8px;
                 f"<td class='mono wrap'>{e(where)}</td></tr>")
         add("</table>")
 
+    # --- ATT&CK ----------------------------------------------------------------------------
+    from memtriage import attack
+    techniques = attack.observed(scores)
+    if techniques:
+        add("<h2>MITRE ATT&amp;CK techniques</h2><p class='muted'>Techniques the evidence "
+            "suggests (from flagged processes and system findings). A mapping says what "
+            "the evidence is consistent with, not that the technique was proven.</p>"
+            "<table cellspacing='0' cellpadding='4'><tr><th>Tactic</th><th>Technique</th>"
+            "<th>Name</th><th>Processes</th><th class='num'>Top score</th></tr>")
+        for o in techniques:
+            tac = ", ".join(t.replace("-", " ") for t in o.tactics)
+            procs = ", ".join(f"{snap.processes[p].name} ({p})" if p in snap.processes
+                              else str(p) for p in o.pids) or "system"
+            add(f"<tr><td>{e(tac)}</td><td class='mono'>{e(o.technique)}</td>"
+                f"<td>{e(o.name)}</td><td>{e(procs)}</td>"
+                f"<td class='num'>{o.score}</td></tr>")
+        add("</table>")
+
     # --- per process ----------------------------------------------------------------------
     gone_all = {d["original"] for d in deleted_files(case_root)}
     iocs: dict[str, set] = {"YARA rules matched": set(),
@@ -263,8 +281,10 @@ pre {{ background-color: #f6f7f9; border: 1px solid #e3e7eb; padding: 8px;
             w = f"+{s.weight}"
             if s.evidence.get("multiplier"):
                 w += f" ({s.evidence['base_weight']}×{s.evidence['multiplier']:g})"
+            tech = (f"<br><span class='muted'>{e(', '.join(s.attack))}</span>"
+                    if s.attack else "")
             add(f"<tr><td class='num'><b>{e(w)}</b></td><td>{e(s.reason)}</td>"
-                f"<td class='mono'>{e(s.id)}</td></tr>")
+                f"<td class='mono'>{e(s.id)}{tech}</td></tr>")
             if s.id == "yara_match":
                 fam = (s.evidence.get("meta") or {}).get("family")
                 iocs["YARA rules matched"].add(s.evidence["rule"] + (f" ({fam})" if fam else ""))
