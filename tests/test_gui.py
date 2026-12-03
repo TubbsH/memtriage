@@ -585,3 +585,36 @@ def test_baseline_flow(opened, monkeypatch, tmp_path):
 
     opened.clear_baseline()
     assert view.tabs.tabText(view.tab_baseline) == "Baseline"
+
+
+# --- case comparison -------------------------------------------------------------------
+
+def test_compare_with_case(opened, monkeypatch, tmp_path):
+    import shutil
+
+    from PySide6.QtWidgets import QMessageBox
+
+    other = tmp_path / "other"
+    shutil.copytree(opened.case.root, other)
+    shown = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: shown.append(a[2]))
+    opened.compare_with_case(opened.case.root)               # itself: refused
+    assert shown and "open case" in shown[0]
+
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a, **k: str(other))
+    opened.compare_with_case()
+    assert "Compared with other" in opened.statusBar().currentMessage()
+    d = opened.compare_dialog
+    assert d.isVisible() and "other" in d.windowTitle()
+    shared, findings = d.tree.topLevelItem(0), d.tree.topLevelItem(1)
+    assert shared.text(0).startswith("Shared indicators (") and shared.childCount() > 0
+    assert findings.text(0) == "Findings by process name (3)"
+    row = next(findings.child(i) for i in range(findings.childCount())
+               if findings.child(i).text(0).startswith("powershell.exe"))
+    d._activated(row, 0)                                      # opens the process in A
+    assert opened.view.current_pid() == 4242
+
+    out = tmp_path / "cmp.html"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    d.save_html()
+    assert "Comparison:" in out.read_text(encoding="utf-8")

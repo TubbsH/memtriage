@@ -212,6 +212,8 @@ class MainWindow(QMainWindow):
                      needs_case=True)
         self._action(tools, "Create baseline from this case…", self.create_baseline,
                      needs_case=True)
+        self._action(tools, "Compare with another &case…", lambda: self.compare_with_case(),
+                     needs_case=True)
         self._action(tools, "&YARA rules folder…", self.choose_yara_dir)
         self._action(tools, "&Re-scan extracted files (imports, strings, YARA)",
                      self.rescan_files, needs_case=True)
@@ -697,6 +699,36 @@ class MainWindow(QMainWindow):
         base.save(Path(path))
         self.settings.setValue("baseline_dir", str(Path(path).parent))
         self.statusBar().showMessage(f"Baseline saved to {path}: {base.summary()}.")
+
+    def compare_with_case(self, other: str | Path | None = None):
+        """Put the open case (A) side by side with another case folder (B)."""
+        from memtriage import compare
+        from memtriage.gui.compare_dialog import CompareDialog
+
+        if other is None:
+            other = QFileDialog.getExistingDirectory(
+                self, "Compare with another case (B)",
+                str(self.settings.value("compare_dir") or self.case.root.parent))
+            if not other:
+                return
+        other = Path(other)
+        if other.resolve() == self.case.root.resolve():
+            QMessageBox.information(self, "Compare", "That is the open case. Choose another "
+                                                     "case folder.")
+            return
+        QGuiApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            comp = compare.compare_cases(self.case.root, other, self.case.config)
+        except (OSError, ValueError) as exc:
+            QGuiApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, "Compare", f"Can't compare with {other}:\n{exc}")
+            return
+        QGuiApplication.restoreOverrideCursor()
+        self.settings.setValue("compare_dir", str(other.parent))
+        self.compare_dialog = CompareDialog(comp, self.case.config, self,
+                                            open_pid=self.view.select_pid)
+        self.compare_dialog.show()
+        self.statusBar().showMessage(f"Compared with {other.name}: {comp.summary()}.")
 
     # --- fingerprint lookups (opt-in) ------------------------------------------------------
     def lookup_keys(self) -> dict[str, str]:

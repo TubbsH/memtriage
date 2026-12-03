@@ -135,6 +135,9 @@ Both only touch files in your case folder, never the original computer.
   know is clean, then **Tools → Create baseline from this case…**. Open a suspect case
   and choose **Tools → Compare with baseline…**: the **Baseline** tab lists everything the
   suspect machine has that the clean one doesn't, and normal noise is scored down.
+- **Compare two cases:** with a case open, **Tools → Compare with another case…** puts it
+  next to a second case folder: two machines from one incident (what do they share?) or
+  one machine before and after (what is new, what is gone?).
 - **Fingerprint lookups (threat intelligence):** click **Look up fingerprints** in the
   Code tab to ask VirusTotal and MalwareBazaar whether they already know a file. Only its
   hashes are sent, never the file, and you need free API keys first (**Tools →
@@ -310,6 +313,7 @@ memtriage attack case/ -o layer.json      # MITRE ATT&CK techniques + Navigator 
 memtriage stix case/ --tlp green          # STIX 2.1 indicator bundle (MISP, OpenCTI, SIEMs)
 memtriage baseline create clean/ -o gold.json   # fingerprint of known-clean images
 memtriage baseline set case/ gold.json    # compare with it and re-score (show / clear)
+memtriage compare host1/ host2/ -o cmp.html   # two cases side by side (also .json)
 memtriage quarantine case/                # defang extracted files of high+ processes
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
 memtriage restore case/ --all             # turn quarantined files back into raw files
@@ -529,6 +533,58 @@ and covered by tests:
 Without a baseline, Lab 2 now flags **1 of 55** processes (svchost's JIT memory, LOW, as on
 Lab 1); WannaCry and Lab 1 results are unchanged. The command line also stopped crashing
 on that damaged name: text the Windows console can't show is now printed escaped.
+
+## Case comparison
+
+A baseline assumes one side is clean. **Case comparison** doesn't: it puts any two
+analyzed cases side by side, for two questions:
+
+- **Two machines in one incident:** which indicators do their flagged processes share?
+  The same extracted program (SHA-256), import hash, outside IP address, mutex, YARA
+  rule, malware family, or autostart program (a suspicious Run value or service) ties
+  the machines to one intrusion.
+- **One machine at two times** (before and after cleanup, or before and after an
+  incident): which findings are **new**, **gone**, **stronger** or **weaker**, and which
+  programs, services, autostart entries and listening ports appeared or disappeared?
+
+```
+memtriage compare host1/ host2/
+memtriage compare before/ after/ --labels before,after -o cmp.html   # or cmp.json
+```
+
+In the app: **Tools → Compare with another case…** (the open case is A). The window lists
+shared indicators, findings matched by process name with both scores, and everything in
+only one case; double-click a finding to open that process. **Save as HTML…** writes a
+self-contained page (no scripts, every value escaped), **Save as JSON…** the raw result.
+
+How it stays fair:
+
+- **Nothing is re-scored.** Each case keeps its own scores, without any baseline set on
+  either, so both sides are judged the same way. PIDs differ between images, so findings
+  are matched by process name (the highest-scoring process of each name).
+- **Indicators come only from flagged processes** (`--min-score`, default 1) and Run
+  values or services already flagged as persistence. Mutexes that unflagged processes
+  also hold are ordinary Windows ones and are left out, so every pair of Windows machines
+  doesn't look related through update servers and system mutexes.
+- **Missing data isn't a difference.** If one case has no service scan (or Run keys, or
+  network scan), that category isn't compared and a note says why; a service whose
+  program memory didn't record isn't "changed"; rules that ran in only one case are
+  listed, since scores can differ for that reason alone. A different Windows version or
+  architecture is flagged too.
+
+**Tested:**
+
+- WannaCry analyzed by memtriage 0.5 and 0.9: all 10 indicators are shared (the WannaCry
+  family, 7 extracted-file hashes, the WannaCry and Tor YARA rules). The notes explain the
+  score changes: the 0.5 case has no service or Run key scan, and lookups were run on only
+  one of them.
+- MemLabs Lab 1 vs Lab 2 (same Windows 7 x64 build): no shared indicators and one equal
+  LOW finding (svchost JIT memory). Lab 2's KeePass, Chrome and Notepad are listed as
+  programs in Lab 2 only, plus Google's 3 update services and the `KeePass 2 PreLoad` Run
+  value.
+- Lab 1 vs WannaCry: the 32-bit/64-bit mismatch is noted, WannaCry's 3 processes are
+  **new** findings, and its `tkwnjpfsktmsg478` Run value and Tor port 9050 are listed as
+  only in the WannaCry case.
 
 ## STIX indicator export
 
@@ -766,6 +822,7 @@ windowed app ran Volatility through the bundled runner with no console window.
 - [x] MITRE ATT&CK mapping and Navigator layer export
 - [x] STIX 2.1 indicator export
 - [x] Baseline diff against known-clean images
+- [x] Case comparison (two machines, or one machine at two times)
 
 ## License
 

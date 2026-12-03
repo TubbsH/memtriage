@@ -584,6 +584,66 @@ def _print_baseline_diff(loaded: LoadedCase, limit: int) -> None:
                                     for pid, owner, proto, port in d.new_listeners])
 
 
+def cmd_compare(args: argparse.Namespace) -> int:
+    from memtriage import compare
+    config = load_config(Path(args.config)) if args.config else load_config()
+    for c in (args.case_a, args.case_b):
+        _load_or_exit(c, config)  # clear error for a non-case folder
+    labels = [x.strip() for x in args.labels.split(",")] if args.labels else [None, None]
+    if len(labels) != 2:
+        raise SystemExit("error: --labels takes two names separated by a comma")
+    comp = compare.compare_cases(args.case_a, args.case_b, config, label_a=labels[0],
+                                 label_b=labels[1], min_score=args.min_score)
+    a, b, limit = comp.label_a, comp.label_b, args.limit
+    print(f"A: {a}  ({comp.os_a}, {comp.flagged_a} of {comp.processes_a} processes flagged)")
+    print(f"B: {b}  ({comp.os_b}, {comp.flagged_b} of {comp.processes_b} processes flagged)")
+    print(f"{comp.summary()}.")
+    for note in ([comp.os_mismatch] if comp.os_mismatch else []) + comp.notes:
+        print(f"  NOTE: {note}")
+
+    def section(title, rows):
+        print(f"\n{title}: {len(rows)}")
+        for row in rows[:limit]:
+            print(f"  {row}")
+        if len(rows) > limit:
+            print(f"  ... {len(rows) - limit} more (--limit)")
+
+    section("Shared indicators (flagged processes in both)", [
+        f"{compare.KINDS.get(i.kind, i.kind)}: {i.value}\n      {a}: {', '.join(i.where_a)}"
+        f"\n      {b}: {', '.join(i.where_b)}" for i in comp.shared])
+
+    def fmt(r):
+        sa = "-" if r.score_a is None else r.score_a
+        sb = "-" if r.score_b is None else r.score_b
+        extra = []
+        if r.new_signals and r.score_a is not None:
+            extra.append("new: " + ", ".join(r.new_signals))
+        if r.gone_signals and r.score_b is not None:
+            extra.append("gone: " + ", ".join(r.gone_signals))
+        return (f"{r.change:<9} {r.name:<20} {sa!s:>4} -> {sb!s:<4}"
+                + (f"  ({'; '.join(extra)})" if extra else ""))
+
+    section(f"Findings by process name (score in {a} -> {b}; '-' = not running)",
+            [fmt(r) for r in comp.findings])
+    for title, ch in (("programs", comp.programs), ("services", comp.services),
+                      ("autostart entries", comp.autostarts),
+                      ("listening ports", comp.listeners)):
+        if not ch.a and not ch.b:
+            print(f"\n{title.capitalize()}: no difference")
+            continue
+        for label, rows in ((a, ch.a), (b, ch.b)):
+            if rows:
+                section(f"{title.capitalize()} only in {label}", rows)
+    if args.output:
+        out = Path(args.output)
+        if out.suffix.lower() in (".html", ".htm"):
+            compare.write_html(comp, out, config)
+        else:
+            compare.write_json(comp, out)
+        print(f"\nComparison written to {out}")
+    return 0
+
+
 def cmd_default_config(_args: argparse.Namespace) -> int:
     sys.stdout.write(default_config_text())
     return 0
@@ -795,6 +855,23 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("case", help="case folder")
     b.add_argument("--top", type=int, default=10, help="flagged processes to print")
     b.set_defaults(func=cmd_baseline_clear)
+
+    p = sub.add_parser(
+        "compare", help="put two cases side by side (two machines, or one machine twice)",
+        description="Compare two analyzed cases: indicators their flagged processes share "
+                    "(file hashes, import hashes, outside IPs, mutexes, YARA rules, malware "
+                    "families, autostart programs), findings that are new, gone, stronger "
+                    "or weaker, and programs, services, autostart entries and listening "
+                    "ports in only one of them. Nothing is re-scored.")
+    p.add_argument("case_a", help="first case folder (A: e.g. the earlier or first machine)")
+    p.add_argument("case_b", help="second case folder (B)")
+    p.add_argument("-o", "--output", help="also write the comparison (.html or .json)")
+    p.add_argument("--labels", help="names for the two cases, e.g. before,after")
+    p.add_argument("--min-score", type=int, default=1,
+                   help="indicators come from processes scoring at least this (default 1)")
+    p.add_argument("--limit", type=int, default=25, help="items to print per section")
+    p.add_argument("--config", help="scoring.yaml to merge over the defaults")
+    p.set_defaults(func=cmd_compare)
 
     p = sub.add_parser("default-config", help="print the default scoring.yaml to customize")
     p.set_defaults(func=cmd_default_config)
