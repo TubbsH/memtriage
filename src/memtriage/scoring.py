@@ -143,9 +143,21 @@ def benign_region_reason(region, cfg) -> str | None:
     return None
 
 
+DOTNET_RUNTIMES = ("clr.dll", "mscorwks.dll", "coreclr.dll")
+
+
+def is_dotnet(proc, snap) -> bool:
+    """Does the process run .NET code (its runtime DLL is mapped)?"""
+    return any((m.mapped_path or "").lower().endswith(DOTNET_RUNTIMES)
+               for m in snap.modules_for(proc.pid))
+
+
 @rule("injected_code", requires=("malfind",))
 def _injected_code(proc, snap, cfg):
     if name_key(proc.name) in name_set(cfg.get("jit_processes")):
+        return
+    # .NET compiles code at run time (JIT) into exactly this kind of memory.
+    if cfg.get("dotnet_is_jit", True) and is_dotnet(proc, snap):
         return
     hits, ignored = [], []
     for r in snap.regions_for(proc.pid):
@@ -241,6 +253,10 @@ def _unlinked(proc, snap, cfg):
     if not any(m.in_load or m.in_init or m.in_mem for m in mods):
         return  # no loader lists at all (e.g. System): nothing was unlinked
     found = [(m, kind) for m in mods if (kind := hidden_module_kind(m, cfg))]
+    # .NET maps its assemblies itself, so they are in none of Windows' loader lists.
+    # Only deliberate unlinking ("partial") still counts in a .NET process.
+    if found and cfg.get("dotnet_assemblies_ok", True) and is_dotnet(proc, snap):
+        found = [(m, k) for m, k in found if k == "partial"]
     if not found:
         return
     names = ", ".join(m.mapped_path.rsplit("\\", 1)[-1] for m, _ in found[:3])
@@ -260,8 +276,16 @@ def _unlinked(proc, snap, cfg):
 @rule("hidden_process", requires=("pslist", "psscan"))
 def _hidden(proc, snap, cfg):
     if proc.sources == {"psscan"} and not proc.exited:
+        if not readable_name(proc.name):
+            return  # a damaged leftover structure the scan carved, not a real process
         yield (("Found by memory scan (psscan) but missing from the active process list, "
                "and it has not exited"), {"sources": sorted(proc.sources)})
+
+
+def readable_name(name: str | None) -> bool:
+    """Real process names are printable text; memory-scan hits on damaged structures
+    often aren't."""
+    return bool(name) and all(ch.isprintable() and ch != "\ufffd" for ch in name)
 
 
 # --- identity --------------------------------------------------------------------------
@@ -609,6 +633,9 @@ def _reputation(proc, snap, cfg):
 # --- baseline diff (memtriage.baseline) ----------------------------------------------
 
 def _bdiff(snap):
+    if snap.baseline_diff is None:
+        from memtriage.baseline import Diff
+        return Diff()
     return snap.baseline_diff
 
 
@@ -616,7 +643,8 @@ def _bdiff(snap):
 def _new_program(proc, snap, cfg):
     for pid, name, path in _bdiff(snap).new_processes:
         if pid == proc.pid:
-            known = snap.baseline.processes.get(name.strip().lower())
+            known = (snap.baseline.processes.get(name.strip().lower())
+                     if snap.baseline is not None else None)
             if known:
                 yield ((f"{name} ran from {path} here, but only from "
                         f"{', '.join(sorted(known)[:2])} on the baseline machines"),
@@ -629,13 +657,22 @@ def _new_program(proc, snap, cfg):
 def _new_parent(proc, snap, cfg):
     for pid, name, parent in _bdiff(snap).new_parents:
         if pid == proc.pid:
+            ppid_proc = snap.processes.get(proc.ppid) if proc.ppid is not None else None
+            p_time = _time(ppid_proc.create_time) if ppid_proc else None
+            c_time = _time(proc.create_time)
+            if p_time and c_time and p_time > c_time:
+                return  # the parent's PID was reused by a newer process
             yield ((f"{name} was started by {parent}, which never started it on the "
                    f"baseline machines"), {"parent": parent})
 
 
 @rule("new_module", requires=("baseline",))
 def _new_module(proc, snap, cfg):
-    dlls = _bdiff(snap).new_modules.get(proc.pid)
+    # A familiar program loading more of Windows' own DLLs is ordinary (another feature
+    # was used); one loading a DLL from elsewhere is worth a look. All are listed in the
+    # Baseline tab either way.
+    dlls = [d for d in _bdiff(snap).new_modules.get(proc.pid, [])
+            if not d.startswith(("\\windows\\",))]
     if dlls:
         names = [d.rsplit("\\", 1)[-1] for d in dlls]
         yield ((f"Loaded {len(dlls)} DLL{'s' if len(dlls) != 1 else ''} it never loaded "

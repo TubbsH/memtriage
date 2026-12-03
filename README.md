@@ -357,9 +357,9 @@ silently treated as clean.
 | `wrong_path` | 25 | A system process runs outside its normal folder (kernel path preferred over PEB) |
 | `name_lookalike` | 25 | Name is 1-2 letters from a system process (`scvhost.exe`) |
 | `office_spawned_shell` | 25 | Office, a PDF reader or a browser started a shell or script host |
-| `unlinked_module` | 20 | A DLL is hidden from the loader lists |
+| `unlinked_module` | 20 | A DLL is hidden from the loader lists (.NET assemblies excepted) |
 | `suspicious_cmdline` | 20 | Encoded PowerShell, download cradles, LOLBin abuse, ... |
-| `injected_code` | 15 | Private RWX memory without a PE header (JIT processes excluded) |
+| `injected_code` | 15 | Private RWX memory without a PE header (JIT processes and .NET programs excluded) |
 | `unexpected_network` | 15 | Outside connection from a process that doesn't normally have one |
 | `user_writable_path` | 20 | Runs from Desktop, Downloads, AppData, Temp, Public or ProgramData |
 | `double_extension` | 20 | File name like `invoice.pdf.exe` or `x.bin (1).exe` |
@@ -373,7 +373,7 @@ silently treated as clean.
 | `suspicious_service` | 30 | Runs as a service from a user-writable folder, or the service launches a shell |
 | `new_program` | 10 | Baseline only: a program the clean machines never ran, or ran from another folder |
 | `new_parent` | 10 | Baseline only: a familiar program started by a parent it never had there |
-| `new_module` | 10 | Baseline only: a familiar program loaded DLLs it never loaded there |
+| `new_module` | 10 | Baseline only: a familiar program loaded DLLs from outside the Windows folder it never loaded there |
 | `new_listener` | 10 | Baseline only: listens on a port it never listened on there |
 | `reputation` | 15-40 each | Opt-in lookups: VirusTotal engines flag an extracted file (40 at 5+ engines), MalwareBazaar knows its SHA-256 (40), or its import hash matches known samples of one family (25) |
 
@@ -491,8 +491,10 @@ Compared with a baseline:
   rule, same program, same detail) keeps its reason but is weighted ×0.25
   (`baseline.known_signal_discount`), marked *also on the baseline machines*.
 - **New things become low-weight signals** (10 each): a program the clean machines never
-  ran or ran from another folder, a familiar program with a new parent or new DLLs, and a
-  new listening port. Ports Windows hands out at random (49152 and up) are ignored.
+  ran or ran from another folder, a familiar program with a new parent (unless the
+  parent's ID was reused by a newer process) or with new DLLs from outside the Windows
+  folder, and a new listening port. New Windows DLLs and ports Windows hands out at random
+  (49152 and up) are only listed, not scored.
 - **New services and autostart entries become system findings** (20 each). Ones already
   flagged as persistence are marked *not in the baseline* instead of listed twice.
 - The **Baseline** tab, `baseline show` and the report list everything new; double-click
@@ -507,8 +509,26 @@ warning, because almost everything differs and the differences mean nothing.
 new items, and the image's one LOW signal (svchost JIT memory) drops from 15 to 4. Compared
 with the WannaCry image (32-bit, while Lab 1 is 64-bit) it warns about the mismatch;
 WannaCry's four processes still rank first and its programs, Tor listening port 9050 and
-`tkwnjpfsktmsg478` Run value all show up as new. A proper same-build comparison needs a
-second clean image of the same kind of machine.
+`tkwnjpfsktmsg478` Run value all show up as new.
+
+**Same build: MemLabs Lab 2 against a Lab 1 baseline** (both Windows 7 SP1 x64). Lab 2 is
+a machine with a password manager and a browser in use. Compared with Lab 1, exactly that
+stands out, all at LOW: KeePass, Chrome (7 processes) and Notepad as new programs, DLLs
+from outside the Windows folder (Defender's engine, Photo Viewer, WinRAR's shell
+extension), plus system findings for the new `KeePass 2 PreLoad` autostart entry and
+Google's three update services. The first run also surfaced four false alarms, each fixed
+and covered by tests:
+
+| False alarm | Cause | Fix |
+|---|---|---|
+| KeePass 45 (HIGH): "hidden DLL" and "shellcode" | .NET maps its own assemblies (`KeePass.XmlSerializers.dll`) outside Windows' loader lists and compiles code at run time into RWX memory | In processes running .NET (`clr.dll` / `coreclr.dll` loaded), skip JIT memory and list-less assemblies; partial unlinking still counts |
+| A hidden process named `ycy?y?y` (35) | The memory scan carved a damaged leftover structure | Names that aren't readable text are not hidden processes |
+| "explorer.exe started by WmiApSrv.exe" | explorer's real parent exited and its ID was reused | `new_parent` checks start times, like `wrong_parent` |
+| "wmpnetwk.exe loaded 108 new DLLs" (advapi32, ...) | A familiar program using more of Windows' own DLLs | Only DLLs from outside the Windows folder score |
+
+Without a baseline, Lab 2 now flags **1 of 55** processes (svchost's JIT memory, LOW, as on
+Lab 1); WannaCry and Lab 1 results are unchanged. The command line also stopped crashing
+on that damaged name: text the Windows console can't show is now printed escaped.
 
 ## STIX indicator export
 

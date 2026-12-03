@@ -64,6 +64,9 @@ rules:
       - mpdefendercoreservice.exe
       - searchapp.exe
       - smartscreen.exe
+    # .NET programs (their runtime, clr.dll / coreclr.dll, is loaded) compile code at
+    # run time into this kind of memory, so their hits are skipped too.
+    dotnet_is_jit: true
     # Regions that start with 16+ zero bytes have no code at their entry point; Windows
     # heaps created as executable look like this.
     skip_empty_start: true
@@ -104,6 +107,9 @@ rules:
     description: A DLL is hidden from the loader — removed from some of its lists but
       not others (deliberate unlinking), or loaded from outside Windows folders and in
       none of them.
+    # .NET maps its own assemblies, so they are in none of the loader lists; in .NET
+    # programs only deliberate (partial) unlinking counts.
+    dotnet_assemblies_ok: true
     # Only these are code. Fonts, .mui language files, type libraries and other data
     # files are mapped without ever being in the loader lists.
     code_extensions: [.dll, .exe, .sys, .ocx, .cpl, .drv, .scr, .ax]
@@ -357,7 +363,8 @@ rules:
   new_module:
     enabled: true
     weight: 10
-    description: A familiar program loaded DLLs it never loaded on the baseline machines.
+    description: A familiar program loaded DLLs from outside the Windows folder that it
+      never loaded on the baseline machines (new Windows DLLs are only listed).
   new_listener:
     enabled: true
     weight: 10
