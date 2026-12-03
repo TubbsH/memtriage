@@ -42,6 +42,8 @@ KINDS = {
     "mutex": "Mutex",
     "ip": "Outside IP",
     "autostart": "Autostart program",
+    "task": "Scheduled task",
+    "command": "Typed command",
 }
 
 
@@ -129,6 +131,8 @@ class Comparison:
     services: Changes = field(default_factory=Changes)
     autostarts: Changes = field(default_factory=Changes)
     listeners: Changes = field(default_factory=Changes)
+    tasks: Changes = field(default_factory=Changes)
+    commands: Changes = field(default_factory=Changes)
 
     @property
     def shared(self) -> list[Indicator]:
@@ -158,7 +162,8 @@ class Comparison:
             "indicators": [i.to_dict() for i in self.indicators],
             "programs": self.programs.to_dict(), "services": self.services.to_dict(),
             "autostarts": self.autostarts.to_dict(),
-            "listeners": self.listeners.to_dict()}
+            "listeners": self.listeners.to_dict(), "tasks": self.tasks.to_dict(),
+            "commands": self.commands.to_dict()}
 
 
 # --- collecting --------------------------------------------------------------------------
@@ -221,6 +226,14 @@ def indicators_of(loaded, min_score: int = 1) -> dict[tuple[str, str], list[str]
         if sf.id == "autostart_run_key":
             add("autostart", norm(ev.get("program") or ev.get("data")),
                 f"Run value '{ev.get('name')}'")
+        elif sf.id == "suspicious_task":
+            add("task", ev.get("task"), "flagged scheduled task")
+            if ev.get("program"):
+                add("autostart", norm(ev.get("program")), f"task '{ev.get('task')}'")
+        elif sf.id == "console_command":
+            add("command", (ev.get("command") or "").strip(),
+                f"typed into {ev.get('application') or 'a console'} "
+                f"(console PID {ev.get('host_pid')})")
         elif sf.id == "suspicious_service":
             add("autostart", norm_command(ev.get("binary") or ev.get("binary_registry")),
                 f"service '{ev.get('service')}'")
@@ -289,13 +302,23 @@ def _listeners(snap) -> set[str]:
             and 0 < int(c.local_port) < DYNAMIC_PORTS_FROM}
 
 
+def _tasks(snap) -> set[str]:
+    return {t.name + (f": {norm_command(t.command)}" if t.command else "")
+            for t in snap.tasks}
+
+
+def _commands(snap) -> set[str]:
+    return {f"{c.application or '?'}: {c.command.strip()}" for c in snap.commands
+            if c.command.strip()}
+
+
 def _changes(a: set[str], b: set[str]) -> Changes:
     return Changes(sorted(a - b, key=str.lower), sorted(b - a, key=str.lower))
 
 
 # What each system-wide comparison needs from Volatility.
 _NEEDS = {"services": ("svcscan",), "autostarts": ("runkeys_machine", "runkeys_user"),
-          "listeners": ("netscan",)}
+          "listeners": ("netscan",), "tasks": ("schtasks",), "commands": ("cmdhistory",)}
 
 
 def compare(a, b, label_a: str | None = None, label_b: str | None = None,
@@ -367,6 +390,10 @@ def compare(a, b, label_a: str | None = None, label_b: str | None = None,
         comp.autostarts = _changes(_autostarts(a.snapshot), _autostarts(b.snapshot))
     if usable["listeners"]:
         comp.listeners = _changes(_listeners(a.snapshot), _listeners(b.snapshot))
+    if usable["tasks"]:
+        comp.tasks = _changes(_tasks(a.snapshot), _tasks(b.snapshot))
+    if usable["commands"]:
+        comp.commands = _changes(_commands(a.snapshot), _commands(b.snapshot))
     return comp
 
 
@@ -473,7 +500,8 @@ td {{ padding: 4px 6px; border-bottom: 1px solid #e3e7eb; vertical-align: top; }
 
     for title, ch in (("Programs", comp.programs), ("Services", comp.services),
                       ("Autostart entries", comp.autostarts),
-                      ("Listening ports", comp.listeners)):
+                      ("Listening ports", comp.listeners),
+                      ("Scheduled tasks", comp.tasks), ("Typed commands", comp.commands)):
         out.append(f"<h2>{title}: {len(ch.a)} only in {a}, {len(ch.b)} only in {b}</h2>")
         for label, rows in ((f"Only in {a}", ch.a), (f"Only in {b}", ch.b)):
             if rows:

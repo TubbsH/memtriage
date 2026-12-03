@@ -99,7 +99,8 @@ class CompareDialog(QDialog):
         self._group("Findings by process name", rows, expand=True)
         for title, ch in (("Programs", c.programs), ("Services", c.services),
                           ("Autostart entries", c.autostarts),
-                          ("Listening ports", c.listeners)):
+                          ("Listening ports", c.listeners),
+                          ("Scheduled tasks", c.tasks), ("Typed commands", c.commands)):
             self._group(title, [(x, "only here", "", None) for x in ch.a] +
                         [(x, "", "only here", None) for x in ch.b])
         others = [i for i in c.indicators if not i.shared]

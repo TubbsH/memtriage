@@ -128,6 +128,8 @@ def _print_parse_summary(loaded: LoadedCase) -> None:
     print(f"  {len(snap.ghosting):>5} ghosting rows")
     print(f"  {unlinked:>5} unlinked modules of {len(snap.modules)}")
     print(f"  {external:>5} external connections of {len(snap.connections)}")
+    print(f"  {len(snap.commands):>5} typed console commands")
+    print(f"  {len(snap.tasks):>5} scheduled tasks")
 
 
 def _print_scores(loaded: LoadedCase, top: int) -> None:
@@ -582,6 +584,47 @@ def _print_baseline_diff(loaded: LoadedCase, limit: int) -> None:
                                       for a in d.new_autostarts])
     section("New listening ports", [f"{owner} (PID {pid}): {proto} {port}"
                                     for pid, owner, proto, port in d.new_listeners])
+    section("New scheduled tasks", [f"{t.name}: {t.command or 'trigger ' + (t.trigger or '?')}"
+                                    for t in d.new_tasks])
+
+
+def cmd_commands(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    snap, ok = loaded.snapshot, loaded.snapshot.plugin_ok
+    concern = {(sf.evidence.get("host_pid"), sf.evidence.get("slot")):
+               ", ".join(sf.evidence.get("matched") or [])
+               for sf in loaded.scores.system if sf.id == "console_command"}
+    if not ok.get("cmdhistory"):
+        print("Typed commands: not collected for this case (re-analyze it with this "
+              "memtriage version).")
+    else:
+        print(f"Typed commands: {len(snap.commands)}")
+        for c in snap.commands:
+            why = concern.get((c.pid, c.slot))
+            print(f"  [{c.application or '?'} via {c.host} PID {c.pid}] {c.command}"
+                  + (f"   <-- {why}" if why else ""))
+    if not ok.get("schtasks"):
+        print("\nScheduled tasks: not collected for this case.")
+        return 0
+    flagged = {sf.evidence.get("task"): sf for sf in loaded.scores.system
+               if sf.id in ("suspicious_task", "baseline_new_task")}
+    tasks = snap.tasks if args.all else [t for t in snap.tasks
+                                         if t.name in flagged or t.action]
+    print(f"\nScheduled tasks: {len(snap.tasks)}"
+          + ("" if args.all else f" ({len(tasks)} shown: with a known program or flagged; "
+                                 "--all for every task)"))
+    if snap.tasks and not any(t.action for t in snap.tasks):
+        print("  (Windows 7 or older: task programs are kept in files, not the registry.)")
+    for t in tasks:
+        line = f"  {t.name}"
+        if t.command:
+            line += f": {t.command}"
+        line += f"  [trigger {t.trigger or '?'}; created {t.created or '?'}; " \
+                f"last run {t.last_run or '?'}]"
+        if t.name in flagged:
+            line += f"   <-- {flagged[t.name].reason}"
+        print(line)
+    return 0
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
@@ -627,7 +670,8 @@ def cmd_compare(args: argparse.Namespace) -> int:
             [fmt(r) for r in comp.findings])
     for title, ch in (("programs", comp.programs), ("services", comp.services),
                       ("autostart entries", comp.autostarts),
-                      ("listening ports", comp.listeners)):
+                      ("listening ports", comp.listeners),
+                      ("scheduled tasks", comp.tasks), ("typed commands", comp.commands)):
         if not ch.a and not ch.b:
             print(f"\n{title.capitalize()}: no difference")
             continue
@@ -855,6 +899,15 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("case", help="case folder")
     b.add_argument("--top", type=int, default=10, help="flagged processes to print")
     b.set_defaults(func=cmd_baseline_clear)
+
+    p = sub.add_parser(
+        "commands", help="typed console commands and scheduled tasks",
+        description="List the commands typed into console windows (cmd.exe and others), "
+                    "recovered from memory, and the scheduled tasks, marking the ones "
+                    "memtriage flagged.")
+    p.add_argument("case", help="case folder")
+    p.add_argument("--all", action="store_true", help="list every scheduled task")
+    p.set_defaults(func=cmd_commands)
 
     p = sub.add_parser(
         "compare", help="put two cases side by side (two machines, or one machine twice)",

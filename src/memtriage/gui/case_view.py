@@ -163,9 +163,10 @@ class CaseView(QWidget):
         system_tab = QWidget()
         sys_lay = QVBoxLayout(system_tab)
         sys_lay.addWidget(plain_label(
-            "Persistence that doesn't belong to one running process: autostart (Run / "
-            "RunOnce) entries and services that start programs from user-writable folders "
-            "or launch shells. The program may not even be running at capture time."))
+            "Findings that don't belong to one running process: autostart (Run / RunOnce) "
+            "entries, services and scheduled tasks that start programs from user-writable "
+            "folders or launch shells (the program may not even be running at capture "
+            "time), and suspicious commands typed into console windows."))
         sys_lay.addWidget(self.system, 1)
 
         # MITRE ATT&CK: tactic -> technique -> evidence
@@ -204,11 +205,42 @@ class CaseView(QWidget):
         base_lay.addWidget(self.baseline_note)
         base_lay.addWidget(self.baseline_tree, 1)
 
+        # commands typed into consoles, and scheduled tasks
+        def table(headers, stretch):
+            t = QTableWidget(0, len(headers))
+            t.setHorizontalHeaderLabels(headers)
+            t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            t.verticalHeader().setVisible(False)
+            t.setSortingEnabled(True)
+            for c in range(len(headers)):
+                t.horizontalHeader().setSectionResizeMode(
+                    c, QHeaderView.ResizeMode.Stretch if c == stretch
+                    else QHeaderView.ResizeMode.ResizeToContents)
+            return t
+
+        self.commands = table(["Console host PID", "Program", "Slot", "Command", "Concern"],
+                              3)
+        self.tasks = table(["Task", "Enabled", "Trigger", "Runs", "Created", "Last run",
+                            "Concern"], 3)
+        self.commands_note = plain_label()
+        self.tasks_note = plain_label()
+        cmd_split = QSplitter(Qt.Orientation.Vertical)
+        for note, widget in ((self.commands_note, self.commands),
+                             (self.tasks_note, self.tasks)):
+            box = QWidget()
+            lay = QVBoxLayout(box)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.addWidget(note)
+            lay.addWidget(widget, 1)
+            cmd_split.addWidget(box)
+
         self.tabs = QTabWidget()
         self.tabs.addTab(split, "Findings")
         self.tabs.addTab(tree_tab, "Process tree")
         self.tabs.addTab(self.plugins, "Plugins")
         self.tab_system = self.tabs.addTab(system_tab, "System")
+        self.tab_commands = self.tabs.addTab(cmd_split, "Commands && tasks")
         self.tab_attack = self.tabs.addTab(attack_tab, "ATT&&CK")
         self.tab_baseline = self.tabs.addTab(baseline_tab, "Baseline")
 
@@ -253,6 +285,7 @@ class CaseView(QWidget):
         self._fill_tree(case)
         self._fill_plugins(plugins)
         self._fill_system(case)
+        self._fill_commands(case)
         self._fill_attack(case)
         self._fill_baseline(case)
         if selected is None or not self.select_pid(selected, switch_tab=False):
@@ -296,10 +329,19 @@ class CaseView(QWidget):
             sev = severity(sf.weight, case.config)
             badge = QTableWidgetItem(f"{sev.upper()} ({sf.weight})")
             badge.setForeground(severity_color(sev))
-            where = sf.evidence.get("key") or (f"service {sf.evidence.get('service')}"
-                                              if sf.evidence.get("service") else "")
-            if sf.evidence.get("last_write"):
-                where += f"\nlast written {sf.evidence['last_write']}"
+            ev = sf.evidence
+            if ev.get("task"):
+                where = f"task {ev['task']}"
+                for label, k in (("created", "created"), ("last run", "last_run")):
+                    if ev.get(k):
+                        where += f"\n{label} {ev[k]}"
+            elif ev.get("host_pid") is not None:
+                where = f"console history of PID {ev['host_pid']}"
+            else:
+                where = ev.get("key") or (f"service {ev.get('service')}"
+                                          if ev.get("service") else "")
+            if ev.get("last_write"):
+                where += f"\nlast written {ev['last_write']}"
             reason = QTableWidgetItem(sf.reason)
             reason.setToolTip(sf.reason)
             where_item = QTableWidgetItem(where)
@@ -308,6 +350,73 @@ class CaseView(QWidget):
                 self.system.setItem(r, c, item)
         self.system.resizeRowsToContents()
         self.tabs.setTabText(self.tab_system, f"System ({len(items)})" if items else "System")
+
+    def _fill_commands(self, case: LoadedCase):
+        snap, ok = case.snapshot, case.snapshot.plugin_ok
+        concern = {}
+        for sf in case.scores.system:
+            ev = sf.evidence
+            if sf.id == "console_command":
+                concern[("cmd", ev.get("host_pid"), ev.get("slot"), ev.get("command"))] = \
+                    ", ".join(ev.get("matched") or [])
+            elif sf.id in ("suspicious_task", "baseline_new_task"):
+                text = sf.reason.split(":", 1)[0]
+                key = ("task", ev.get("task"))
+                concern[key] = "; ".join(x for x in (concern.get(key), text) if x)
+
+        def fill(widget, rows):
+            widget.setSortingEnabled(False)
+            widget.setRowCount(len(rows))
+            for r, (values, flagged) in enumerate(rows):
+                for c, value in enumerate(values):
+                    item = QTableWidgetItem()
+                    if isinstance(value, int):
+                        item.setData(Qt.ItemDataRole.DisplayRole, value)
+                    else:
+                        item.setText("" if value is None else str(value))
+                        item.setToolTip(item.text())
+                    if flagged:
+                        item.setForeground(severity_color("high"))
+                    widget.setItem(r, c, item)
+            widget.setSortingEnabled(True)
+
+        rows = []
+        for c in snap.commands:
+            why = concern.get(("cmd", c.pid, c.slot, c.command), "")
+            rows.append(((c.pid, c.application, c.slot, c.command, why), bool(why)))
+        fill(self.commands, rows)
+        for col in (3,):
+            for r in range(self.commands.rowCount()):
+                self.commands.item(r, col).setFont(mono_font())
+        if not ok.get("cmdhistory", False):
+            note = ("Commands typed into console windows: not collected for this case "
+                    "(analyzed before memtriage read console history, or the plugin "
+                    "failed; see Plugins).")
+        else:
+            note = (f"Commands typed into console windows ({len(snap.commands)}), recovered "
+                    "from each console host's history. Commands run by programs (not "
+                    "typed) are in each process's command line instead.")
+        self.commands_note.setText(note)
+
+        rows = []
+        for t in snap.tasks:
+            why = concern.get(("task", t.name), "")
+            enabled = "" if t.enabled is None else ("yes" if t.enabled else "no")
+            rows.append(((t.name, enabled, t.trigger, t.command or "", t.created, t.last_run,
+                          why), bool(why)))
+        fill(self.tasks, rows)
+        if not ok.get("schtasks", False):
+            note = "Scheduled tasks: not collected for this case."
+        else:
+            note = f"Scheduled tasks ({len(snap.tasks)}) from the registry's task cache."
+            if snap.tasks and not any(t.action for t in snap.tasks):
+                note += (" This Windows version (7 or older) keeps each task's program in a "
+                         "file, not the registry, so \"Runs\" is empty; compare with a "
+                         "baseline or another case to spot new tasks.")
+        self.tasks_note.setText(note)
+        n = len(snap.commands)
+        self.tabs.setTabText(self.tab_commands,
+                             f"Commands && tasks ({n} typed)" if n else "Commands && tasks")
 
     def _fill_attack(self, case: LoadedCase):
         from memtriage.attack import TACTIC_ORDER, observed
@@ -388,6 +497,9 @@ class CaseView(QWidget):
                                         for a in d.new_autostarts])
         group("New listening ports", [(owner, pid, f"{proto} {port}")
                                       for pid, owner, proto, port in d.new_listeners])
+        group("New scheduled tasks", [
+            (t.name, None, t.command or f"trigger: {t.trigger or 'unknown'}"
+             + (f", created {t.created}" if t.created else "")) for t in d.new_tasks])
         self.tabs.setTabText(self.tab_baseline, f"Baseline ({d.total} new)")
 
     def _attack_activated(self, item, _column):

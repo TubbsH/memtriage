@@ -11,7 +11,7 @@ from pathlib import Path
 FIXTURES = Path(__file__).parent / "fixtures"
 
 args = sys.argv[1:]
-plugin = next((a for a in args if a.startswith("windows.")), None)
+plugin = next((a for a in args if a.startswith(("windows.", "memtriage_"))), None)
 
 if plugin == "windows.slow":  # hangs, so tests can cancel or time it out
     time.sleep(60)

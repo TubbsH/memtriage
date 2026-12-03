@@ -139,6 +139,26 @@ def case_events(loaded: LoadedCase) -> list[dict]:
             "memtriage:registry:autostart", key=a.key, value_name=a.name, value_data=a.data,
             memory_image=image, **extra))
 
+    flagged_tasks = {sf.evidence.get("task"): sf for sf in loaded.scores.system
+                     if sf.id in ("suspicious_task", "baseline_new_task")}
+    for t in snap.tasks:
+        sf = flagged_tasks.get(t.name)
+        extra = {}
+        if sf:
+            sev = severity(sf.weight, config)
+            extra = {"memtriage_severity": sev, "memtriage_reasons": [sf.reason],
+                     "tag": ["memtriage", f"memtriage_{sev}", "persistence"]}
+        runs = f": {t.command}" if t.command else ""
+        for when, desc, what in ((t.created, "Creation Time", "created"),
+                                 (t.last_run, "Last Run Time", "last ran")):
+            ts = parse_time(when)
+            if ts:
+                events.append(_event(
+                    ts, desc, f"Scheduled task '{t.name}' {what}{runs}"
+                    + (f" [memtriage {extra['memtriage_severity'].upper()}]" if sf else ""),
+                    "memtriage:task", task=t.name, trigger=t.trigger, action=t.command,
+                    memory_image=image, **extra))
+
     try:
         rows = json.loads((loaded.root / "raw" / "info.json").read_text("utf-8"))
         captured = parse_time({r.get("Variable"): r.get("Value") for r in rows}

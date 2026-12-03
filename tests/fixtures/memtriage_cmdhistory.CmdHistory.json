@@ -1,0 +1,29 @@
+[
+ {
+  "PID": 3100,
+  "Process": "conhost.exe",
+  "Application": "cmd.exe",
+  "Slot": 0,
+  "Command": "whoami",
+  "History": 2091456,
+  "__children": []
+ },
+ {
+  "PID": 3100,
+  "Process": "conhost.exe",
+  "Application": "cmd.exe",
+  "Slot": 1,
+  "Command": "net user support Passw0rd! /add",
+  "History": 2091456,
+  "__children": []
+ },
+ {
+  "PID": 3100,
+  "Process": "conhost.exe",
+  "Application": "cmd.exe",
+  "Slot": 2,
+  "Command": "vssadmin delete shadows /all /quiet",
+  "History": 2091456,
+  "__children": []
+ }
+]

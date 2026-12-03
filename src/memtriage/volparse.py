@@ -15,6 +15,7 @@ from pathlib import Path
 from memtriage.models import (
     AutostartEntry,
     Connection,
+    ConsoleCommand,
     ExtractedExecutable,
     Ghosting,
     HandleRef,
@@ -23,6 +24,7 @@ from memtriage.models import (
     Masquerade,
     Module,
     Process,
+    ScheduledTask,
     Service,
     Snapshot,
 )
@@ -355,6 +357,50 @@ def parse_runkeys(rows: Iterable[dict]) -> list[AutostartEntry]:
     return out
 
 
+def parse_cmdhistory(rows: Iterable[dict]) -> list[ConsoleCommand]:
+    out, seen = [], set()
+    for row in flatten(rows):
+        command = row.get("Command")
+        pid = _int(row.get("PID"))
+        if command is None or pid is None:
+            continue
+        ident = (pid, _int(row.get("History")), _int(row.get("Slot")))
+        if ident in seen:
+            continue
+        seen.add(ident)
+        out.append(ConsoleCommand(pid=pid, host=_str(row.get("Process")) or "conhost.exe",
+                                  application=_str(row.get("Application")) or "",
+                                  slot=_int(row.get("Slot")) or 0, command=str(command)))
+    return out
+
+
+def parse_schtasks(rows: Iterable[dict]) -> list[ScheduledTask]:
+    """windows.registry.scheduled_tasks: one row per task, trigger and action. Rows of the
+    same task and action are merged, their triggers joined ("Logon; Time")."""
+    out: dict[tuple, ScheduledTask] = {}
+    for row in flatten(rows):
+        name = _str(row.get("Task Name"))
+        if not name:
+            continue
+        trigger = " ".join(x for x in (_str(row.get("Trigger Type")),
+                                        _str(row.get("Trigger Description"))) if x)
+        action, args = _str(row.get("Action")), _str(row.get("Action Arguments"))
+        ident = (_str(row.get("Key Name")), name, action, args)
+        task = out.get(ident)
+        if task is None:
+            task = out[ident] = ScheduledTask(
+                name=name, key=ident[0], enabled=_bool(row.get("Enabled")),
+                action_type=_str(row.get("Action Type")), action=action, arguments=args,
+                working_dir=_str(row.get("Working Directory")),
+                principal=_str(row.get("Principal ID")) or _str(row.get("Action Context")),
+                created=_str(row.get("Creation Time")),
+                last_run=_str(row.get("Last Run Time")),
+                last_success=_str(row.get("Last Successful Run Time")))
+        if trigger and trigger not in (task.trigger or "").split("; "):
+            task.trigger = f"{task.trigger}; {trigger}" if task.trigger else trigger
+    return list(out.values())
+
+
 def _load_file_analyses(case_root: Path) -> list:
     from memtriage.fileinfo import load_all
     return load_all(case_root)
@@ -382,5 +428,7 @@ def build_snapshot(case_root: Path, plugin_ok: dict[str, bool] | None = None) ->
         services=parse_svcscan(load_rows(raw / "svcscan.json")),
         autostarts=parse_runkeys(row for key in RUNKEY_PLUGINS
                                  for row in load_rows(raw / f"{key}.json")),
+        commands=parse_cmdhistory(load_rows(raw / "cmdhistory.json")),
+        tasks=parse_schtasks(load_rows(raw / "schtasks.json")),
         plugin_ok=plugin_ok,
     )

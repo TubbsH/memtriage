@@ -17,6 +17,8 @@ ICON = str(ROOT / "src" / "memtriage" / "gui" / "memtriage.ico")
 # sources must exist on disk inside the bundle, not only as compiled modules.
 datas = collect_data_files("volatility3", include_py_files=True)
 datas += collect_data_files("memtriage")  # scoring.yaml, icon
+# Volatility plugins memtriage ships (run by the bundled Volatility with -p), kept as .py
+datas += collect_data_files("memtriage", include_py_files=True, includes=["volplugins/*.py"])
 datas += copy_metadata("volatility3")
 # volatility3.plugins / volatility3.symbols are aliases whose __path__ points into
 # volatility3.framework; the real modules are collected under that name, and the

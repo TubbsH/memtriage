@@ -198,6 +198,40 @@ class AutostartEntry:
 
 
 @dataclass
+class ConsoleCommand:
+    """A command typed into a console window, from the console host's history."""
+
+    pid: int                    # console host (conhost.exe)
+    host: str
+    application: str            # the program the history belongs to, e.g. cmd.exe
+    slot: int                   # position in the history buffer
+    command: str
+
+
+@dataclass
+class ScheduledTask:
+    r"""One task from the registry's task cache. Windows 7 keeps a task's program in a
+    file under System32\Tasks, not in the registry, so ``action`` is empty there."""
+
+    name: str
+    key: str | None = None      # task GUID
+    enabled: bool | None = None
+    trigger: str | None = None  # "Logon", "Time", ... plus details when recorded
+    action_type: str | None = None
+    action: str | None = None   # program, for an Exec action
+    arguments: str | None = None
+    working_dir: str | None = None
+    principal: str | None = None
+    created: str | None = None
+    last_run: str | None = None
+    last_success: str | None = None
+
+    @property
+    def command(self) -> str:
+        return " ".join(x for x in (self.action, self.arguments) if x)
+
+
+@dataclass
 class Snapshot:
     """Everything parsed from one case, grouped so scoring can look things up by PID."""
 
@@ -214,6 +248,8 @@ class Snapshot:
     process_handles: list[HandleRef] = field(default_factory=list)
     services: list[Service] = field(default_factory=list)
     autostarts: list[AutostartEntry] = field(default_factory=list)
+    commands: list[ConsoleCommand] = field(default_factory=list)
+    tasks: list[ScheduledTask] = field(default_factory=list)
     # plugin key -> did it run successfully. Lets scoring tell "clean" from "not checked".
     plugin_ok: dict[str, bool] = field(default_factory=dict)
     # memtriage.baseline.Baseline / .Diff when the case is compared with a baseline
@@ -259,6 +295,8 @@ class Snapshot:
             "mutexes": [asdict(m) for m in self.mutexes],
             "services": [asdict(s) for s in self.services],
             "autostarts": [asdict(a) for a in self.autostarts],
+            "commands": [asdict(c) for c in self.commands],
+            "tasks": [asdict(t) for t in self.tasks],
             # facts only; strings and imports stay in case/analysis/ (they can be large)
             "files": [{"file": f.file, "pid": f.pid, "kind": f.kind, "size": f.size,
                        "sha256": f.sha256, "is_pe": f.is_pe, "arch": f.arch,

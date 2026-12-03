@@ -135,6 +135,9 @@ Both only touch files in your case folder, never the original computer.
   know is clean, then **Tools → Create baseline from this case…**. Open a suspect case
   and choose **Tools → Compare with baseline…**: the **Baseline** tab lists everything the
   suspect machine has that the clean one doesn't, and normal noise is scored down.
+- **Typed commands and scheduled tasks:** the **Commands & tasks** tab lists the commands
+  someone typed into command prompts (recovered from memory, even on Windows 7) and the
+  machine's scheduled tasks. Suspicious ones are also system findings.
 - **Compare two cases:** with a case open, **Tools → Compare with another case…** puts it
   next to a second case folder: two machines from one incident (what do they share?) or
   one machine before and after (what is new, what is gone?).
@@ -314,6 +317,7 @@ memtriage stix case/ --tlp green          # STIX 2.1 indicator bundle (MISP, Ope
 memtriage baseline create clean/ -o gold.json   # fingerprint of known-clean images
 memtriage baseline set case/ gold.json    # compare with it and re-score (show / clear)
 memtriage compare host1/ host2/ -o cmp.html   # two cases side by side (also .json)
+memtriage commands case/                  # typed console commands and scheduled tasks
 memtriage quarantine case/                # defang extracted files of high+ processes
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
 memtriage restore case/ --all             # turn quarantined files back into raw files
@@ -382,10 +386,11 @@ silently treated as clean.
 | `reputation` | 15-40 each | Opt-in lookups: VirusTotal engines flag an extracted file (40 at 5+ engines), MalwareBazaar knows its SHA-256 (40), or its import hash matches known samples of one family (25) |
 
 **System findings.** Some evidence doesn't belong to one running process: a Run/RunOnce
-value or a service that starts a program from a user-writable folder or launches a shell,
-often for a program that isn't even running at capture time. Those are listed separately
-(the app's **System** tab, the report, the CLI output, and the timeline as "Registry Key
-Last Written" events), weighted 30 for autostart entries and 35 for services.
+value, a service or a scheduled task that starts a program from a user-writable folder or
+launches a shell, often for a program that isn't even running at capture time, and a
+suspicious command typed into a console window. Those are listed separately (the app's
+**System** tab, the report, the CLI output, and the timeline), weighted 30 for autostart
+entries, 35 for services and scheduled tasks, and 25 for typed commands.
 
 **Sensitive processes.** Injection, hollowing, hidden DLLs, masquerading or an outside
 connection in `lsass`, `lsaiso`, `csrss`, `winlogon`, `wininit`, `services` or `smss` counts
@@ -533,6 +538,60 @@ and covered by tests:
 Without a baseline, Lab 2 now flags **1 of 55** processes (svchost's JIT memory, LOW, as on
 Lab 1); WannaCry and Lab 1 results are unchanged. The command line also stopped crashing
 on that damaged name: text the Windows console can't show is now printed escaped.
+
+## Typed commands and scheduled tasks
+
+**Typed commands.** When someone types into a command prompt, Windows keeps the last 50
+commands of each console window in memory (in the console host, `conhost.exe`). Attackers
+working by hand leave their commands there: accounts they created, logs they cleared,
+tools they ran. memtriage recovers them:
+
+- **Windows 10 and 11:** through Volatility 3's own `windows.cmdscan`.
+- **Windows 7:** Volatility 3's plugin doesn't support it, so memtriage ships its own small
+  Volatility plugin (`memtriage/volplugins/memtriage_cmdhistory.py`, run with `vol -p`).
+  It finds each console's history the way Volatility 2 did: it searches the console
+  host's memory for the history size (50) at the right place in the structure, keeps only
+  candidates whose fields agree and whose list pointers point back at themselves, then
+  reads the commands. Both 32-bit and 64-bit Windows 7 are handled.
+
+Every recovered command is listed (**Commands & tasks** tab, `memtriage commands case/`,
+the report). A command that matches an attacker pattern becomes a system finding (25):
+the `suspicious_cmdline` patterns (shadow-copy deletion, encoded PowerShell, ...) plus
+hands-on-keyboard actions in `console_history`: creating a local account or adding one
+to Administrators, clearing event logs, turning off the firewall, creating a scheduled
+task or service, adding a Run key, PsExec / `wmic /node:`, and credential dumping
+(mimikatz, `procdump` of lsass). Each maps to ATT&CK (T1059.003 plus, for example,
+T1136.001 for a new account) and becomes a STIX `process:command_line` indicator. Plain
+discovery commands (`whoami`, `ipconfig`) are listed but not scored: administrators type
+them every day.
+
+**Scheduled tasks.** Read from the registry's task cache
+(Volatility's `windows.registry.scheduled_tasks`, through a small wrapper plugin that also accepts 32-bit images, which the original refuses because of a typo): name, trigger, enabled, created and last-run times.
+On Windows 8 and later the registry also records the program a task runs, and a task
+that starts a program from a user-writable folder or launches a shell is a system finding
+(35, ATT&CK T1053.005, STIX indicator for its registry key). **Windows 7 keeps a task's
+program in a file** under `System32\Tasks`, not the registry, and those files are rarely
+cached in memory, so on Windows 7 the program is unknown. There, tasks still count for a
+**baseline** (a task the clean machines don't have is a system finding, 20) and **case
+comparison**, and their creation and last-run times go into the **timeline**.
+
+**Tested on real images:**
+
+- **MemLabs Lab 1** (Windows 7 x64): the one command typed into its command prompt,
+  `St4G3$1`, is recovered, the same result Volatility 2's `cmdscan` gives in published
+  write-ups of the lab. 77 scheduled tasks are listed.
+- **MemLabs Lab 2** (Windows 7 x64): its typed command `Nothing here kids :)` is
+  recovered. Against a Lab 1 baseline, Google's two update tasks
+  (`GoogleUpdateTaskMachineCore`, `GoogleUpdateTaskMachineUA`, created on 2019-12-14)
+  show up as new scheduled tasks, next to the Google services and the KeePass autostart
+  entry. Neither lab's typed command matches an attacker pattern, so neither is scored.
+- **WannaCry** (Windows 7 32-bit): the console host's history is found and correctly
+  empty (nobody typed in it; WannaCry starts its commands itself, and those show up in
+  each process's command line). Volatility's task plugin refuses 32-bit images because of
+  a typo in its architecture list (`"Intel33"`); memtriage's wrapper fixes that. This
+  image's registry has no task list in memory, so no tasks are reported.
+- The Windows 7 history reader is also unit-tested against synthetic 32-bit and 64-bit
+  memory, including structures it must reject.
 
 ## Case comparison
 
@@ -823,6 +882,7 @@ windowed app ran Volatility through the bundled runner with no console window.
 - [x] STIX 2.1 indicator export
 - [x] Baseline diff against known-clean images
 - [x] Case comparison (two machines, or one machine at two times)
+- [x] Typed console commands (with Windows 7 support) and scheduled tasks
 
 ## License
 

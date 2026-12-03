@@ -32,6 +32,7 @@ baseline:
   # System findings for services and autostart entries the baseline doesn't have.
   new_service_weight: 20
   new_autostart_weight: 20
+  new_task_weight: 20
 
 rules:
   # --- Code injection and process tampering ---------------------------------------
@@ -348,6 +349,28 @@ rules:
     enabled: true
     run_key_weight: 30
     service_weight: 35
+    # Scheduled tasks whose program is in a user-writable folder or starts a shell.
+    # (Windows 7 doesn't keep a task's program in the registry, so there only the
+    # baseline and case comparison see tasks.)
+    task_weight: 35
+
+  # Commands typed into console windows (cmd.exe and others), recovered from the console
+  # host's history. A command matching suspicious_cmdline's patterns or one of these
+  # hands-on-keyboard actions becomes a system finding. Every recovered command is listed
+  # in the Commands tab either way.
+  console_history:
+    enabled: true
+    weight: 25
+    patterns:
+      local account created: 'net1?(\.exe)?\s+user\s+\S+.*\s/add\b'
+      account added to administrators: 'net1?(\.exe)?\s+localgroup\s+"?administrators"?\s+\S+.*\s/add\b'
+      event log cleared: 'wevtutil(\.exe)?\s+cl\b|clear-eventlog'
+      firewall disabled: 'netsh(\.exe)?\s+(advfirewall\s+set\s+\S+\s+state\s+off|firewall\s+set\s+opmode\s+(mode=)?disable)'
+      scheduled task created: 'schtasks(\.exe)?\s+/create\b'
+      service created: '(^\s*|[&|;(]\s*)sc(\.exe)?\s+(\\\\\S+\s+)?create\b'
+      Run key added: 'reg(\.exe)?\s+add\s+\S*currentversion\\run'
+      remote execution tool: '\bpsexec(64)?(\.exe)?\b|\bwmic(\.exe)?\s+/node:'
+      credential dumping: 'mimikatz|sekurlsa::|procdump.*lsass|comsvcs(\.dll)?.*minidump'
 
   # --- Baseline diff (only when the case is compared with a clean baseline) -----------
   new_program:

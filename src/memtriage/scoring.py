@@ -50,7 +50,7 @@ def _merge(base: dict, override: dict) -> dict:
 
 
 # Entries under "rules:" that configure something other than a per-process rule.
-CONFIG_SECTIONS = {"system_persistence"}
+CONFIG_SECTIONS = {"system_persistence", "console_history"}
 
 
 def load_config(path: Path | None = None) -> dict:
@@ -836,12 +836,11 @@ class SystemFinding:
 
 
 def system_findings(snap: Snapshot, config: dict) -> list[SystemFinding]:
-    """Persistence that doesn't belong to one running process: suspicious Run/RunOnce
-    values and services (the program may not be running at capture time)."""
+    """Findings that don't belong to one running process: suspicious Run/RunOnce values,
+    services and scheduled tasks (the program may not be running at capture time), and
+    suspicious commands typed into consoles."""
     rules = config.get("rules") or {}
     cfg = rules.get("system_persistence") or {}
-    if not cfg.get("enabled", True):
-        return []
     writable, cmd = rules.get("user_writable_path") or {}, rules.get("suspicious_cmdline") or {}
     images = {}
     for p in snap.processes.values():
@@ -849,6 +848,61 @@ def system_findings(snap: Snapshot, config: dict) -> list[SystemFinding]:
         if img:
             images.setdefault(img, []).append(p.pid)
     out = []
+    if cfg.get("enabled", True):
+        out += _persistence(snap, cfg, writable, cmd, images)
+    out += _console_commands(snap, rules.get("console_history") or {}, cmd)
+    out += _baseline_system_findings(snap, config, out, images)
+    for f in out:
+        f.attack = techniques_for(f.id, f.evidence)
+    out.sort(key=lambda f: -f.weight)
+    return out
+
+
+def command_concerns(text: str, cfg_console: dict, cfg_cmd: dict) -> list[str]:
+    """Labels of the attacker patterns a typed command matches: suspicious_cmdline's
+    patterns plus console_history's own (accounts, log clearing, ...)."""
+    low = " " + text
+    out = []
+    for patterns in (cfg_cmd.get("patterns") or {}, cfg_console.get("patterns") or {}):
+        for label, pattern in patterns.items():
+            if label not in out and re.search(pattern, low, re.IGNORECASE):
+                out.append(label)
+    return out
+
+
+def _console_commands(snap, cfg, cmd_cfg) -> list[SystemFinding]:
+    if not cfg.get("enabled", True):
+        return []
+    out = []
+    for c in snap.commands:
+        matched = command_concerns(c.command, cfg, cmd_cfg)
+        if not matched:
+            continue
+        shown = c.command if len(c.command) <= 150 else c.command[:147] + "..."
+        out.append(SystemFinding(
+            "console_command", int(cfg.get("weight", 25)),
+            f"Typed into {c.application or 'a console'} ({', '.join(matched)}): {shown}",
+            {"command": c.command, "application": c.application, "host_pid": c.pid,
+             "slot": c.slot, "matched": matched}, [c.pid]))
+    return out
+
+
+def _persistence(snap, cfg, writable, cmd, images) -> list[SystemFinding]:
+    out = []
+    for t in snap.tasks:
+        why = autostart_concern(t.command, writable, cmd) if t.action else None
+        if not why:
+            continue
+        target = program_path(t.command)
+        pids = images.get(target, []) if target else []
+        state = "" if t.enabled is None else (" (enabled)" if t.enabled else " (disabled)")
+        trigger = f", trigger: {t.trigger}" if t.trigger else ""
+        out.append(SystemFinding(
+            "suspicious_task", int(cfg.get("task_weight", 35)),
+            f"Scheduled task '{t.name}'{state}{trigger} {why}: {t.command}",
+            {"task": t.name, "key": t.key, "action": t.action, "arguments": t.arguments,
+             "trigger": t.trigger, "enabled": t.enabled, "created": t.created,
+             "last_run": t.last_run, "program": target}, pids))
     for a in snap.autostarts:
         why = autostart_concern(a.data, writable, cmd)
         if not why:
@@ -875,10 +929,6 @@ def system_findings(snap: Snapshot, config: dict) -> list[SystemFinding]:
             {"service": s.name, "display": s.display, "binary": s.binary,
              "binary_registry": s.binary_registry, "state": s.state, "start": s.start},
             [s.pid] if s.pid else []))
-    out += _baseline_system_findings(snap, config, out, images)
-    for f in out:
-        f.attack = techniques_for(f.id, f.evidence)
-    out.sort(key=lambda f: -f.weight)
     return out
 
 
@@ -928,6 +978,24 @@ def _baseline_system_findings(snap, config, existing, images) -> list[SystemFind
              "baseline_program": (snap.baseline.services.get(name.lower())
                                   if changed else None)},
             [svc.pid] if svc and svc.pid else []))
+    flagged_tasks = {f.evidence.get("task"): f for f in existing if f.id == "suspicious_task"}
+    for t in d.new_tasks:
+        if t.name in flagged_tasks:
+            f = flagged_tasks[t.name]
+            f.reason += " [not in the baseline]"
+            f.evidence["new_since_baseline"] = True
+            continue
+        what = (f": {t.command}" if t.command else
+                f" (trigger: {t.trigger or 'unknown'}"
+                + (f", created {t.created}" if t.created else "") + ")")
+        target = program_path(t.command) if t.command else None
+        out.append(SystemFinding(
+            "baseline_new_task", int(cfg.get("new_task_weight", 20)),
+            f"Scheduled task '{t.name}' is not in the baseline{what}",
+            {"task": t.name, "key": t.key, "action": t.action, "arguments": t.arguments,
+             "trigger": t.trigger, "created": t.created, "last_run": t.last_run,
+             "program": target},
+            images.get(normalize_path(target), []) if target else []))
     return out
 
 
@@ -1028,4 +1096,10 @@ def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
         findings.append(finding)
 
     findings.sort(key=lambda f: (-f.score, f.process.pid))
+    # System-level checks that need a plugin of their own.
+    for rule_id, plugin, cfg_key in (("console_command", "cmdhistory", "console_history"),
+                                     ("suspicious_task", "schtasks", "system_persistence")):
+        if ((rule_cfgs.get(cfg_key) or {}).get("enabled", True)
+                and not snap.plugin_ok.get(plugin, False)):
+            skipped[rule_id] = [plugin]
     return ScoreResult(findings, skipped, config, system_findings(snap, config))

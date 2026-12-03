@@ -69,7 +69,7 @@ def test_new_gone_and_system_changes(cases):
     ip = next(i for i in c.indicators if i.value == "185.220.101.4")
     assert ip.where_a == ["powershell.exe (PID 4242)"] and not ip.where_b
     # the suspicious service and Run value start the same program: one indicator of B
-    auto = [i for i in c.indicators if i.kind == "autostart"]
+    auto = [i for i in c.indicators if i.kind == "autostart" and "evil" in i.value]
     assert len(auto) == 1 and not auto[0].where_a
     assert auto[0].where_b == ["service 'EvilSvc'", "Run value 'upd'"]
     assert "1 gone finding(s)" in c.summary()

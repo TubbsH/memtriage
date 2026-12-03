@@ -59,7 +59,10 @@ def test_indicators_from_fixture(case):
 
 def test_min_score_and_tlp(case):
     loaded = load_case(case)
-    assert not by_type(stix.build_bundle(loaded, min_score=101), "indicator")
+    # no process scores 101; only system findings (a task, typed commands) remain
+    names = [i["name"] for i in by_type(stix.build_bundle(loaded, min_score=101),
+                                        "indicator")]
+    assert names and all(n.startswith(("Scheduled task", "Typed command")) for n in names)
     green = stix.build_bundle(loaded, tlp="green")
     marking = by_type(green, "marking-definition")[0]
     assert marking["definition"] == {"tlp": "green"} and marking["name"] == "TLP:GREEN"

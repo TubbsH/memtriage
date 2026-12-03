@@ -133,6 +133,9 @@ class Baseline:
     services: dict[str, str] = field(default_factory=dict)        # name -> program path
     autostarts: set[tuple[str, str, str]] = field(default_factory=set)  # key, value, prog
     listeners: set[tuple[str, str, int]] = field(default_factory=set)   # proc, proto, port
+    # scheduled task name (lower case) -> program ("" when not recorded, as on Windows 7).
+    # None: a baseline made before memtriage read scheduled tasks.
+    tasks: dict[str, str] | None = field(default_factory=dict)
     signals: set[str] = field(default_factory=set)
     path: str | None = None  # where it was loaded from
 
@@ -163,6 +166,11 @@ class Baseline:
             self.services[_name(s.name)] = norm_command(s.binary or s.binary_registry)
         for a in snap.autostarts:
             self.autostarts.add((norm(a.key), _name(a.name), norm_command(a.data)))
+        if self.tasks is not None and loaded.snapshot.plugin_ok.get("schtasks", False):
+            for t in snap.tasks:
+                self.tasks[_name(t.name)] = norm_command(t.command) if t.command else ""
+        elif not snap.plugin_ok.get("schtasks", False):
+            self.tasks = None  # this clean case never collected tasks: don't judge them
         for c in snap.connections:
             if (c.state or "").upper() == "LISTENING" and c.local_port is not None:
                 self.listeners.add((_name(c.owner or names.get(c.pid)), c.proto or "",
@@ -184,6 +192,7 @@ class Baseline:
                 "services": dict(sorted(self.services.items())),
                 "autostarts": sorted(list(a) for a in self.autostarts),
                 "listeners": sorted(list(x) for x in self.listeners),
+                "tasks": dict(sorted(self.tasks.items())) if self.tasks is not None else None,
                 "signals": sorted(self.signals)}
 
     @classmethod
@@ -199,7 +208,9 @@ class Baseline:
                    services=dict(data.get("services") or {}),
                    autostarts={tuple(a) for a in data.get("autostarts") or []},
                    listeners={(a, b, int(c)) for a, b, c in data.get("listeners") or []},
-                   signals=set(data.get("signals") or []), path=path)
+                   signals=set(data.get("signals") or []),
+                   tasks=dict(data["tasks"]) if data.get("tasks") is not None else None,
+                   path=path)
 
     def save(self, out: Path) -> Path:
         out = Path(out)
@@ -211,7 +222,9 @@ class Baseline:
                 f"{len(self.processes)} program names, "
                 f"{sum(len(v) for v in self.modules.values()):,} program/DLL pairs, "
                 f"{len(self.services)} services, {len(self.autostarts)} autostart entries, "
-                f"{len(self.listeners)} listening ports, {len(self.signals)} known signals")
+                f"{len(self.listeners)} listening ports, "
+                + (f"{len(self.tasks)} scheduled tasks, " if self.tasks is not None else "")
+                + f"{len(self.signals)} known signals")
 
 
 def create(case_roots, config: dict | None = None) -> Baseline:
@@ -244,18 +257,20 @@ class Diff:
     new_services: list[tuple[str, str, bool]] = field(default_factory=list)  # name, prog, changed
     new_autostarts: list = field(default_factory=list)                       # AutostartEntry
     new_listeners: list[tuple[int, str, str, int]] = field(default_factory=list)
+    new_tasks: list = field(default_factory=list)                            # ScheduledTask
 
     @property
     def total(self) -> int:
         return (len(self.new_processes) + len(self.new_parents) +
                 sum(len(v) for v in self.new_modules.values()) + len(self.new_services) +
-                len(self.new_autostarts) + len(self.new_listeners))
+                len(self.new_autostarts) + len(self.new_listeners) + len(self.new_tasks))
 
     def counts(self) -> dict[str, int]:
         return {"programs": len(self.new_processes), "parent/child pairs": len(
             self.new_parents), "DLLs": sum(len(v) for v in self.new_modules.values()),
             "services": len(self.new_services), "autostart entries": len(self.new_autostarts),
-            "listening ports": len(self.new_listeners)}
+            "listening ports": len(self.new_listeners),
+            "scheduled tasks": len(self.new_tasks)}
 
 
 def diff(snap, base: Baseline, case_root: Path | None = None) -> Diff:
@@ -304,4 +319,10 @@ def diff(snap, base: Baseline, case_root: Path | None = None) -> Diff:
         if key not in base.listeners and (c.pid or 0, owner, c.proto or "", int(
                 c.local_port)) not in d.new_listeners:
             d.new_listeners.append((c.pid or 0, owner, c.proto or "", int(c.local_port)))
+    if base.tasks is not None and snap.plugin_ok.get("schtasks", False):
+        for t in snap.tasks:
+            known = base.tasks.get(_name(t.name))
+            prog = norm_command(t.command) if t.command else ""
+            if known is None or (prog and known and prog != known):
+                d.new_tasks.append(t)
     return d

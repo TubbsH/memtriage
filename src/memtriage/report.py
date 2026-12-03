@@ -211,16 +211,55 @@ pre {{ background-color: #f6f7f9; border: 1px solid #e3e7eb; padding: 8px;
     # --- system findings ------------------------------------------------------------------
     if scores.system:
         add("<h2>System findings</h2><p class='muted'>Persistence that doesn't belong to one "
-            "running process (the program may not be running at capture time).</p>"
+            "running process (the program may not be running at capture time), and "
+            "suspicious commands typed into console windows.</p>"
             "<table cellspacing='0' cellpadding='4'><tr><th>Severity</th><th>Finding</th>"
             "<th>Where</th></tr>")
         for sf in scores.system:
-            where = sf.evidence.get("key") or sf.evidence.get("service") or ""
+            where = (sf.evidence.get("key") or sf.evidence.get("service")
+                     or (f"task {sf.evidence['task']}" if sf.evidence.get("task") else "")
+                     or (f"console PID {sf.evidence['host_pid']}"
+                         if sf.evidence.get("host_pid") is not None else ""))
             if sf.evidence.get("last_write"):
                 where += f" (last written {sf.evidence['last_write']})"
             add(f"<tr><td>{_badge(severity(sf.weight, config))}</td><td>{e(sf.reason)}</td>"
                 f"<td class='mono wrap'>{e(where)}</td></tr>")
         add("</table>")
+
+    # --- typed commands and scheduled tasks -----------------------------------------------
+    flagged_cmds = {(sf.evidence.get("host_pid"), sf.evidence.get("slot")):
+                    ", ".join(sf.evidence.get("matched") or [])
+                    for sf in scores.system if sf.id == "console_command"}
+    if snap.commands:
+        add(f"<h2>Typed commands ({len(snap.commands)})</h2><p class='muted'>Commands typed "
+            "into console windows, recovered from the console host's history.</p>"
+            "<table cellspacing='0' cellpadding='4'><tr><th>Console PID</th><th>Program</th>"
+            "<th>Command</th><th>Concern</th></tr>")
+        for c in snap.commands[:200]:
+            why = flagged_cmds.get((c.pid, c.slot), "")
+            add(f"<tr><td class='num'>{c.pid}</td><td>{e(c.application)}</td>"
+                f"<td class='mono wrap'>{e(c.command)}</td><td>{e(why)}</td></tr>")
+        add("</table>")
+    elif snap.plugin_ok.get("cmdhistory"):
+        add("<h2>Typed commands</h2><p>No command history was found in memory.</p>")
+    if snap.tasks:
+        noted = {sf.evidence.get("task"): sf for sf in scores.system
+                 if sf.id in ("suspicious_task", "baseline_new_task")}
+        listed = [t for t in snap.tasks if t.name in noted]
+        add(f"<h2>Scheduled tasks</h2><p>{len(snap.tasks)} scheduled tasks were found"
+            + (f"; {len(listed)} flagged or new since the baseline:" if listed else
+               "; none was flagged.") + "</p>")
+        if not any(t.action for t in snap.tasks):
+            add("<p class='muted'>This Windows version keeps each task's program in a file, "
+                "not the registry, so the programs are unknown.</p>")
+        if listed:
+            add("<table cellspacing='0' cellpadding='4'><tr><th>Task</th><th>Trigger</th>"
+                "<th>Runs</th><th>Created</th><th>Finding</th></tr>")
+            for t in listed:
+                add(f"<tr><td>{e(t.name)}</td><td>{e(t.trigger)}</td>"
+                    f"<td class='mono wrap'>{e(t.command)}</td><td>{e(t.created)}</td>"
+                    f"<td>{e(noted[t.name].reason)}</td></tr>")
+            add("</table>")
 
     # --- baseline ---------------------------------------------------------------------------
     bdiff = snap.baseline_diff
@@ -243,7 +282,9 @@ pre {{ background-color: #f6f7f9; border: 1px solid #e3e7eb; padding: 8px;
                 ("New autostart entries", [f"{a.name}: {a.data}"
                                            for a in bdiff.new_autostarts]),
                 ("New listening ports", [f"{o} (PID {pid}): {pr} {po}"
-                                         for pid, o, pr, po in bdiff.new_listeners])]
+                                         for pid, o, pr, po in bdiff.new_listeners]),
+                ("New scheduled tasks", [f"{t.name}: {t.command or t.trigger or ''}"
+                                         for t in bdiff.new_tasks])]
         add("<table cellspacing='0' cellpadding='4'><tr><th>What's new</th>"
             "<th class='num'>Count</th><th>Items</th></tr>")
         for title, items in rows:

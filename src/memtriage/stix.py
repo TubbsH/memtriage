@@ -58,6 +58,11 @@ def quote(value: str) -> str:
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
+# Where Windows registers every scheduled task by name.
+TASK_TREE = ("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Schedule"
+             "\\TaskCache\\Tree")
+
+
 def registry_key(hive_path: str) -> str | None:
     """Volatility's hive-file path (``\\??\\C:\\Users\\x\\ntuser.dat\\Software\\...``) as
     the key name Windows tools use (``HKEY_CURRENT_USER\\Software\\...``)."""
@@ -307,6 +312,26 @@ def build_bundle(loaded, min_score: int = 40, tlp: str = "amber",
                 proc_finding = next((f for f in exported if f.process.pid == pid), None)
                 for fam in _families(proc_finding) if proc_finding else ():
                     b.relate(ind, "indicates", malware(fam))
+            for t in sf.attack:
+                attack_pattern(t)
+        elif sf.id == "suspicious_task" and ev.get("task"):
+            key = TASK_TREE + "\\" + ev["task"]
+            nested = TASK_TREE + "\\%\\" + ev["task"]  # a task in a folder
+            program = " ".join(x for x in (ev.get("action"), ev.get("arguments")) if x)
+            indicator(f"task:{ev['task'].lower()}", f"Scheduled task: {ev['task']}",
+                      f"[windows-registry-key:key = {quote(key)} OR "
+                      f"windows-registry-key:key LIKE {quote(nested)}]",
+                      sf.reason + (f" Runs: {program}" if program else ""),
+                      "malicious-activity", sf.attack)
+            for t in sf.attack:
+                attack_pattern(t)
+        elif sf.id == "console_command" and ev.get("command"):
+            cmd = ev["command"].strip()
+            indicator(f"typed:{cmd.lower()}", f"Typed command: {cmd[:80]}",
+                      f"[process:command_line = {quote(cmd)}]",
+                      f"{sf.reason}. Typed into a console on this machine; the same command "
+                      "line in another process or machine's logs is worth a look.",
+                      "malicious-activity", sf.attack)
             for t in sf.attack:
                 attack_pattern(t)
 

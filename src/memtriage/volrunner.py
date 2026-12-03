@@ -28,6 +28,11 @@ class PluginSpec:
     key: str
     args: tuple[str, ...] = ()
     dumps: bool = False  # writes files into the dump directory
+    memtriage_plugin: bool = False  # a plugin shipped with memtriage (in PLUGIN_DIR)
+
+
+# Volatility plugins memtriage ships itself, loaded with ``vol -p``.
+PLUGIN_DIR = Path(__file__).resolve().parent / "volplugins"
 
 
 DEFAULT_PLUGINS: tuple[PluginSpec, ...] = (
@@ -48,6 +53,11 @@ DEFAULT_PLUGINS: tuple[PluginSpec, ...] = (
     # hold handles to which (e.g. something reading lsass memory).
     PluginSpec("windows.handles", "handles"),
     PluginSpec("windows.svcscan", "svcscan"),
+    # Commands typed into consoles. memtriage's own plugin: Volatility's windows.cmdscan
+    # only knows Windows 10 and 11, this one adds Windows 7.
+    PluginSpec("memtriage_cmdhistory.CmdHistory", "cmdhistory", memtriage_plugin=True),
+    # Volatility's windows.registry.scheduled_tasks, made to accept 32-bit images.
+    PluginSpec("memtriage_schtasks.ScheduledTasks", "schtasks", memtriage_plugin=True),
     # Autostart (Run / RunOnce) keys, searched in every loaded hive.
     PluginSpec("windows.registry.printkey", "runkeys_machine",
                args=("--key", "Microsoft\\Windows\\CurrentVersion\\Run")),
@@ -141,6 +151,8 @@ def run_plugin(
 
     Setting ``cancel`` kills the Volatility process within a fraction of a second."""
     command = [*vol_cmd, "-q", "-r", "json", "-f", str(image)]
+    if spec.memtriage_plugin:
+        command += ["-p", str(PLUGIN_DIR)]
     if spec.dumps:
         dump_dir.mkdir(parents=True, exist_ok=True)
         command += ["-o", str(dump_dir)]

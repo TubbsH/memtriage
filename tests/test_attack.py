@@ -11,7 +11,8 @@ from memtriage.pipeline import load_case, run_analysis
 from memtriage.scoring import RULES, load_config
 
 FAKEVOL = str(Path(__file__).parent / "fakevol.py")
-SYSTEM_IDS = {"autostart_run_key", "baseline_new_autostart", "baseline_new_service"}
+SYSTEM_IDS = {"autostart_run_key", "baseline_new_autostart", "baseline_new_service",
+              "console_command", "suspicious_task", "baseline_new_task"}
 
 
 @pytest.fixture

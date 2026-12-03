@@ -39,6 +39,15 @@ TECHNIQUES: dict[str, tuple[str, tuple[str, ...]]] = {
     "T1056.001": ("Input Capture: Keylogging", ("collection", "credential-access")),
     "T1059": ("Command and Scripting Interpreter", ("execution",)),
     "T1059.001": ("Command and Scripting Interpreter: PowerShell", ("execution",)),
+    "T1059.003": ("Command and Scripting Interpreter: Windows Command Shell", ("execution",)),
+    "T1053.005": ("Scheduled Task/Job: Scheduled Task",
+                  ("execution", "persistence", "privilege-escalation")),
+    "T1047": ("Windows Management Instrumentation", ("execution",)),
+    "T1070.001": ("Indicator Removal: Clear Windows Event Logs", ("defense-evasion",)),
+    "T1098": ("Account Manipulation", ("persistence", "privilege-escalation")),
+    "T1136.001": ("Create Account: Local Account", ("persistence",)),
+    "T1562.004": ("Impair Defenses: Disable or Modify System Firewall", ("defense-evasion",)),
+    "T1569.002": ("System Services: Service Execution", ("execution",)),
     "T1071": ("Application Layer Protocol", ("command-and-control",)),
     "T1090.003": ("Proxy: Multi-hop Proxy", ("command-and-control",)),
     "T1105": ("Ingress Tool Transfer", ("command-and-control",)),
@@ -92,6 +101,9 @@ RULES: dict[str, list[str]] = {
     "autostart_run_key": ["T1547.001"],
     "baseline_new_autostart": ["T1547.001"],
     "baseline_new_service": ["T1543.003"],
+    "console_command": ["T1059.003"],
+    "suspicious_task": ["T1053.005"],
+    "baseline_new_task": ["T1053.005"],
 }
 
 # rule id -> {label: techniques}, for rules whose signals cover one of several behaviors.
@@ -131,6 +143,18 @@ DETAIL: dict[str, dict[str, list[str]]] = {
     "suspicious_port": {
         "tor": ["T1090.003"],
     },
+    # typed commands: suspicious_cmdline's labels plus these
+    "console_command": {
+        "local account created": ["T1136.001"],
+        "account added to administrators": ["T1098"],
+        "event log cleared": ["T1070.001"],
+        "firewall disabled": ["T1562.004"],
+        "scheduled task created": ["T1053.005"],
+        "service created": ["T1543.003"],
+        "Run key added": ["T1547.001"],
+        "remote execution tool": ["T1569.002", "T1047"],
+        "credential dumping": ["T1003.001"],
+    },
 }
 
 
@@ -142,6 +166,10 @@ def techniques_for(rule_id: str, evidence: dict, cfg: dict | None = None) -> lis
     detail = DETAIL.get(rule_id, {})
     labels: list[str] = []
     if rule_id == "suspicious_cmdline":
+        labels = list(evidence.get("matched") or [])
+    elif rule_id == "console_command":
+        # typing into cmd.exe is the shell technique, whatever the command does
+        detail = {**DETAIL["suspicious_cmdline"], **detail}
         labels = list(evidence.get("matched") or [])
     elif rule_id == "file_capabilities":
         labels = [evidence.get("capability", "")]
@@ -157,6 +185,8 @@ def techniques_for(rule_id: str, evidence: dict, cfg: dict | None = None) -> lis
                 out.append(t)
     if rule_id == "suspicious_port" and any(lab != "tor" for lab in labels):
         out += [t for t in RULES["suspicious_port"] if t not in out]
+    if rule_id == "console_command":
+        out = ["T1059.003", *[t for t in out if t != "T1059.003"]]
     return out or list(RULES.get(rule_id, []))
 
 

@@ -68,9 +68,9 @@ def test_case_events(case):
 def test_jsonl_round_trips_through_reader(case, tmp_path):
     out = tmp_path / "t.jsonl"
     ours, total = export_timeline(load_case(case), out)
-    assert ours == total == 10                                  # incl. 1 Run-key event
+    assert ours == total == 14              # incl. 1 Run-key event, 4 scheduled-task ones
     back = list(read_timeline(out))
-    assert len(back) == 10 and back[0]["datetime"].endswith("Z")
+    assert len(back) == 14 and back[0]["datetime"].endswith("Z")
     assert all({"message", "datetime", "timestamp_desc"} <= set(e) for e in back)
 
 
@@ -121,7 +121,7 @@ def test_cli_timeline(case, plaso_file, tmp_path, capsys):
     capsys.readouterr()
     assert main(["timeline", str(case), "-o", str(out), "--merge", str(plaso_file)]) == 0
     said = capsys.readouterr().out
-    assert "Wrote 12 events" in said and "10 from memtriage (+2 merged)" in said
-    assert len(out.read_text(encoding="utf-8").splitlines()) == 13   # header + 12
+    assert "Wrote 16 events" in said and "14 from memtriage (+2 merged)" in said
+    assert len(out.read_text(encoding="utf-8").splitlines()) == 17   # header + 16
     with pytest.raises(SystemExit, match="no timeline file"):
         main(["timeline", str(case), "--merge", str(tmp_path / "missing.jsonl")])
