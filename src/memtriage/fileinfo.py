@@ -42,6 +42,8 @@ class FileAnalysis:
     yara: dict | None = None   # {"fingerprint": rules hash, "matches": [...]}
     imphash: str | None = None  # import-table hash: survives being loaded into memory
     lookups: dict | None = None  # fingerprint lookups (memtriage.lookup), opt-in
+    md5: str | None = None    # for indicator lists that use older hashes
+    sha1: str | None = None
     analyzed_at: str | None = None
 
     @property
@@ -106,7 +108,8 @@ def analyze_bytes(data: bytes, file_rel: str, pid: int, process: str, kind: str
     is_pe, arch, imports, imphash = pe_details(data)
     return FileAnalysis(
         file=file_rel, pid=pid, process=process, kind=kind, size=len(data),
-        sha256=hashlib.sha256(data).hexdigest(), is_pe=is_pe, arch=arch, imports=imports,
+        sha256=hashlib.sha256(data).hexdigest(), md5=hashlib.md5(data).hexdigest(),
+        sha1=hashlib.sha1(data).hexdigest(), is_pe=is_pe, arch=arch, imports=imports,
         imphash=imphash,
         strings=extract_strings(data),
         analyzed_at=datetime.now(UTC).isoformat(timespec="seconds"))

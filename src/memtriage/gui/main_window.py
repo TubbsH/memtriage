@@ -214,6 +214,10 @@ class MainWindow(QMainWindow):
                      needs_case=True)
         self._action(tools, "Compare with another &case…", lambda: self.compare_with_case(),
                      needs_case=True)
+        self._action(tools, "Check against &indicator lists…", self.choose_iocs,
+                     needs_case=True)
+        self._action(tools, "Stop checking indicator lists", self.clear_iocs,
+                     needs_case=True)
         self._action(tools, "&YARA rules folder…", self.choose_yara_dir)
         self._action(tools, "&Re-scan extracted files (imports, strings, YARA)",
                      self.rescan_files, needs_case=True)
@@ -699,6 +703,41 @@ class MainWindow(QMainWindow):
         base.save(Path(path))
         self.settings.setValue("baseline_dir", str(Path(path).parent))
         self.statusBar().showMessage(f"Baseline saved to {path}: {base.summary()}.")
+
+    def choose_iocs(self):
+        """Check the case against indicator lists (STIX bundles or text files), added to
+        any it is already checked against."""
+        from memtriage.pipeline import set_iocs
+
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "Check against indicator lists", str(self.settings.value("ioc_dir") or ""),
+            "Indicator lists (*.json *.txt *.csv *.ioc);;All files (*)")
+        if not paths:
+            return
+        current = (self.case.manifest.get("iocs") or {}).get("paths") or []
+        merged = list(dict.fromkeys([*current, *(str(Path(p).resolve()) for p in paths)]))
+        try:
+            set_iocs(self.case.root, merged)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Indicator lists", f"Can't use that list:\n{exc}")
+            return
+        self.settings.setValue("ioc_dir", str(Path(paths[0]).parent))
+        self.reload_case()
+        snap = self.case.snapshot
+        matched = len({h.indicator.id for h in snap.ioc_hits})
+        procs = sorted({h.pid for h in snap.ioc_hits if h.pid is not None and not h.system})
+        text = (f"Checked against {snap.iocs.summary()}: {matched} matched"
+                + (f" in {len(procs)} process(es)" if procs else "") + ".")
+        self.statusBar().showMessage(text)
+        QMessageBox.information(self, "Indicator lists", text + (
+            "\n\nMatches are listed in each process's Why tab and the System tab "
+            "(ioc_match)." if matched else ""))
+
+    def clear_iocs(self):
+        from memtriage.pipeline import set_iocs
+        set_iocs(self.case.root, None)
+        self.reload_case()
+        self.statusBar().showMessage("No longer checking indicator lists.")
 
     def compare_with_case(self, other: str | Path | None = None):
         """Put the open case (A) side by side with another case folder (B)."""

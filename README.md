@@ -138,6 +138,9 @@ Both only touch files in your case folder, never the original computer.
 - **Typed commands and scheduled tasks:** the **Commands & tasks** tab lists the commands
   someone typed into command prompts (recovered from memory, even on Windows 7) and the
   machine's scheduled tasks. Suspicious ones are also system findings.
+- **Known indicators:** **Tools → Check against indicator lists…** checks the case
+  against a STIX file (for example another infected machine's export) or a plain text
+  list of hashes, IP addresses, domains and file names. Anything that matches is flagged.
 - **Compare two cases:** with a case open, **Tools → Compare with another case…** puts it
   next to a second case folder: two machines from one incident (what do they share?) or
   one machine before and after (what is new, what is gone?).
@@ -318,6 +321,8 @@ memtriage baseline create clean/ -o gold.json   # fingerprint of known-clean ima
 memtriage baseline set case/ gold.json    # compare with it and re-score (show / clear)
 memtriage compare host1/ host2/ -o cmp.html   # two cases side by side (also .json)
 memtriage commands case/                  # typed console commands and scheduled tasks
+memtriage iocs add case/ feed.json bad.txt     # check against indicator lists (show / clear)
+memtriage sweep host1.stix.json --cases cases/*   # which machines match? (read-only)
 memtriage quarantine case/                # defang extracted files of high+ processes
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
 memtriage restore case/ --all             # turn quarantined files back into raw files
@@ -383,6 +388,7 @@ silently treated as clean.
 | `new_parent` | 10 | Baseline only: a familiar program started by a parent it never had there |
 | `new_module` | 10 | Baseline only: a familiar program loaded DLLs from outside the Windows folder it never loaded there |
 | `new_listener` | 10 | Baseline only: listens on a port it never listened on there |
+| `ioc_match` | 40 each | Opt-in: matches an indicator from a list the case is checked against (STIX bundle or text list) |
 | `reputation` | 15-40 each | Opt-in lookups: VirusTotal engines flag an extracted file (40 at 5+ engines), MalwareBazaar knows its SHA-256 (40), or its import hash matches known samples of one family (25) |
 
 **System findings.** Some evidence doesn't belong to one running process: a Run/RunOnce
@@ -592,6 +598,43 @@ comparison**, and their creation and last-run times go into the **timeline**.
   image's registry has no task list in memory, so no tasks are reported.
 - The Windows 7 history reader is also unit-tested against synthetic 32-bit and 64-bit
   memory, including structures it must reject.
+
+## Indicator sweep
+
+Found something on one machine? Check the others for the same thing. memtriage reads
+lists of known-bad indicators and checks cases against them:
+
+- **STIX 2.1 bundles:** another machine's `memtriage stix` export, or a threat feed. Each
+  indicator's STIX pattern is evaluated for what a memory image can answer: file hashes
+  (SHA-256, SHA-1, MD5) and import hashes of extracted programs, program and process
+  names, command lines (including commands typed into consoles), IP addresses and CIDR
+  ranges (connections), domains and URLs (in extracted code's strings and command lines),
+  mutexes, and registry keys (Run values, scheduled tasks). `AND`, `OR`, `LIKE` and
+  `MATCHES` are supported; indicators about things memory can't show (email addresses,
+  certificates, `!=` comparisons) are counted as "not checkable" rather than silently
+  dropped.
+- **Plain text lists,** one indicator per line (`#` comments). The type is recognized from
+  the value: hashes by length, IPv4/IPv6 addresses and ranges, URLs, domains (defanged
+  `evil[.]com` and `hxxp://` too), program file names. Anything else takes a prefix:
+  `mutex:`, `cmdline:`, `regkey:`, `process:`, `imphash:` ... A 32-digit hex value is
+  checked both as an MD5 and as an import hash.
+
+```
+memtriage iocs add case/ host1.stix.json feed.txt   # check and re-score (show / clear)
+memtriage sweep host1.stix.json --cases cases/*     # many cases, read-only; -o results.json
+memtriage analyze image.raw -o case/ --iocs feed.txt
+```
+
+In the app: **Tools → Check against indicator lists…** and **Stop checking indicator
+lists**. Each match is an `ioc_match` signal (40) on the process it was found in, naming
+the indicator, the list it came from and exactly what matched; matches on registry keys
+and typed commands are system findings. The report gets a "Known indicators" section.
+The lists are read from disk and compared locally: nothing is sent anywhere.
+
+**Tested:** WannaCry's own STIX export (10 indicators), checked against the WannaCry
+case made by an earlier memtriage version, matched all 10: the three programs' names, the
+SHA-256 of every extracted program, both WannaCry mutexes and the `tkwnjpfsktmsg478` Run
+value. `memtriage sweep` over the WannaCry, Lab 1 and Lab 2 cases flags only WannaCry.
 
 ## Case comparison
 
@@ -883,6 +926,7 @@ windowed app ran Volatility through the bundled runner with no console window.
 - [x] Baseline diff against known-clean images
 - [x] Case comparison (two machines, or one machine at two times)
 - [x] Typed console commands (with Windows 7 support) and scheduled tasks
+- [x] Indicator sweep (STIX bundles and text lists, across many cases)
 
 ## License
 

@@ -14,6 +14,7 @@ from memtriage.pipeline import (
     load_case,
     run_analysis,
     set_baseline,
+    set_iocs,
 )
 from memtriage.quarantine import (
     QuarantineError,
@@ -48,6 +49,8 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     config = _load_config_or_exit(args.config)
     if args.baseline:
         _baseline_or_exit(args.baseline)  # fail before the slow part
+    if args.iocs:
+        _iocs_or_exit(args.iocs)
     print(f"memtriage {__version__}: analyzing {args.image} -> {args.output}")
 
     def started(i, total, spec):
@@ -82,6 +85,8 @@ def cmd_analyze(args: argparse.Namespace) -> int:
         _print_ghidra(outcome.file_analysis.ghidra)
     if args.baseline and outcome.loaded is not None:
         set_baseline(outcome.loaded.root, args.baseline)
+    if args.iocs and outcome.loaded is not None:
+        set_iocs(outcome.loaded.root, args.iocs)
         outcome.loaded = load_case(outcome.loaded.root, config)
     _print_parse_summary(outcome.loaded)
     _print_scores(outcome.loaded, args.top)
@@ -588,6 +593,103 @@ def _print_baseline_diff(loaded: LoadedCase, limit: int) -> None:
                                     for t in d.new_tasks])
 
 
+def _iocs_or_exit(paths):
+    from memtriage import iocs
+    try:
+        return iocs.load(paths)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"error: cannot read indicator list: {exc}") from exc
+
+
+def _print_hits(hits, limit: int, indent: str = "  ") -> None:
+    by_ind: dict[str, list] = {}
+    for h in hits:
+        by_ind.setdefault(h.indicator.id, []).append(h)
+    for n, group in enumerate(by_ind.values()):
+        if n >= limit:
+            print(f"{indent}... {len(by_ind) - limit} more indicator(s) matched (--limit)")
+            break
+        ind = group[0].indicator
+        print(f"{indent}{ind.name}  [{Path(ind.source).name}]")
+        for h in group[:5]:
+            print(f"{indent}    {h.what}")
+        if len(group) > 5:
+            print(f"{indent}    ... {len(group) - 5} more")
+
+
+def cmd_iocs_add(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    entry = loaded.manifest.get("iocs") or {}
+    paths = list(dict.fromkeys([*(entry.get("paths") or []),
+                                *(str(Path(p).resolve()) for p in args.lists)]))
+    _iocs_or_exit(paths)
+    set_iocs(loaded.root, paths)
+    loaded = load_case(loaded.root, loaded.config)
+    snap = loaded.snapshot
+    print(f"Checking against {snap.iocs.summary()}.")
+    print(f"{len({h.indicator.id for h in snap.ioc_hits})} indicator(s) matched:")
+    _print_hits(snap.ioc_hits, args.limit)
+    _print_scores(loaded, args.top)
+    return 0
+
+
+def cmd_iocs_show(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    entry, snap = loaded.manifest.get("iocs"), loaded.snapshot
+    if not entry:
+        print("This case isn't checked against indicator lists. Add one with: memtriage "
+              "iocs add CASE LIST")
+        return 1
+    if entry.get("error"):
+        print(f"The indicator lists could not be read: {entry['error']}")
+        return 1
+    print(f"Checking against {snap.iocs.summary()}:")
+    for p in entry.get("paths") or []:
+        print(f"  {p}")
+    print(f"{len({h.indicator.id for h in snap.ioc_hits})} indicator(s) matched:")
+    _print_hits(snap.ioc_hits, args.limit)
+    return 0
+
+
+def cmd_iocs_clear(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    set_iocs(loaded.root, None)
+    print("No longer checking indicator lists.")
+    _print_scores(load_case(loaded.root, loaded.config), args.top)
+    return 0
+
+
+def cmd_sweep(args: argparse.Namespace) -> int:
+    """Read-only: check many cases against indicator lists without changing them."""
+    from memtriage import iocs
+    ind = _iocs_or_exit(args.lists)
+    print(f"Sweeping {len(args.cases)} case(s) for {ind.summary()}.")
+    results = []
+    for c in args.cases:
+        try:
+            loaded = load_case(Path(c), write=False)
+        except FileNotFoundError as exc:
+            print(f"\n{c}: skipped ({exc})")
+            continue
+        hits = iocs.match_case(loaded, ind)
+        matched = len({h.indicator.id for h in hits})
+        results.append({"case": str(loaded.root), "matched": matched, "hits": [
+            {"indicator": h.indicator.id, "name": h.indicator.name,
+             "source": h.indicator.source, "pid": h.pid, "what": h.what} for h in hits]})
+        print(f"\n{loaded.root.name}: " + (f"{matched} indicator(s) matched" if matched
+                                            else "no match"))
+        _print_hits(hits, args.limit, indent="    ")
+    hit_cases = sum(1 for r in results if r["matched"])
+    print(f"\n{hit_cases} of {len(results)} case(s) match at least one indicator.")
+    if args.output:
+        import json
+        Path(args.output).write_text(json.dumps({"indicators": ind.summary(),
+                                                 "lists": ind.sources, "cases": results},
+                                                indent=1), encoding="utf-8")
+        print(f"Results written to {args.output}")
+    return 0
+
+
 def cmd_commands(args: argparse.Namespace) -> int:
     loaded = _load_or_exit(args.case)
     snap, ok = loaded.snapshot, loaded.snapshot.plugin_ok
@@ -725,6 +827,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yara", action="append", metavar="DIR",
                    help="extra YARA rules folder or file (repeatable)")
     p.add_argument("--baseline", help="compare with this baseline (.json or clean case)")
+    p.add_argument("--iocs", nargs="+", metavar="LIST",
+                   help="check against indicator lists (STIX .json or text)")
     p.add_argument("--ghidra", action="store_true",
                    help="also analyze the extracted files with Ghidra (slower)")
     p.add_argument("--ghidra-dir", help="Ghidra install folder (default: auto-detect)")
@@ -899,6 +1003,39 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("case", help="case folder")
     b.add_argument("--top", type=int, default=10, help="flagged processes to print")
     b.set_defaults(func=cmd_baseline_clear)
+
+    p = sub.add_parser(
+        "iocs", help="check a case against indicator lists (STIX or text)",
+        description="Check a case against lists of known-bad indicators: STIX 2.1 bundles "
+                    "(another machine's memtriage export, a threat feed) or text files of "
+                    "hashes, IPs, domains, mutexes and file names. Matches become scored "
+                    "signals. The lists are read locally; nothing is sent anywhere.")
+    isub = p.add_subparsers(dest="iocs_command", required=True)
+    b = isub.add_parser("add", help="check a case against these lists and re-score")
+    b.add_argument("case", help="case folder")
+    b.add_argument("lists", nargs="+", help="STIX .json bundles or text files")
+    b.add_argument("--top", type=int, default=10, help="flagged processes to print")
+    b.add_argument("--limit", type=int, default=20, help="matched indicators to print")
+    b.set_defaults(func=cmd_iocs_add)
+    b = isub.add_parser("show", help="list the case's indicator matches")
+    b.add_argument("case", help="case folder")
+    b.add_argument("--limit", type=int, default=100, help="matched indicators to print")
+    b.set_defaults(func=cmd_iocs_show)
+    b = isub.add_parser("clear", help="stop checking a case against indicator lists")
+    b.add_argument("case", help="case folder")
+    b.add_argument("--top", type=int, default=10, help="flagged processes to print")
+    b.set_defaults(func=cmd_iocs_clear)
+
+    p = sub.add_parser(
+        "sweep", help="check many cases against indicator lists (read-only)",
+        description="Check every case against indicator lists and report which match, "
+                    "without changing the cases. For example: one machine's memtriage STIX "
+                    "export against the cases of 40 others.")
+    p.add_argument("lists", nargs="+", help="STIX .json bundles or text files")
+    p.add_argument("--cases", nargs="+", required=True, help="case folders to check")
+    p.add_argument("-o", "--output", help="also write the results as JSON")
+    p.add_argument("--limit", type=int, default=10, help="matched indicators per case")
+    p.set_defaults(func=cmd_sweep)
 
     p = sub.add_parser(
         "commands", help="typed console commands and scheduled tasks",

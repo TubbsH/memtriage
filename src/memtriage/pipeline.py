@@ -134,6 +134,8 @@ def load_case(root: Path, config: dict | None = None, use_baseline: bool = True,
     snap = build_snapshot(case.root, plugin_ok=plugin_ok)
     if manifest.get("baseline") and use_baseline:
         _attach_baseline(snap, case.root, manifest["baseline"], config)
+    if manifest.get("iocs") and use_baseline:
+        _attach_iocs(snap, manifest["iocs"], LoadedCase(case, manifest, snap, None, config))
     scores = score_snapshot(snap, config)
     if write:
         case.write_json("snapshot.json", snap.to_dict())
@@ -153,6 +155,35 @@ def _attach_baseline(snap, root: Path, entry: dict, config: dict) -> None:
     snap.baseline = base
     snap.baseline_diff = baseline.diff(snap, base, root)
     snap.plugin_ok["baseline"] = True
+
+
+def _attach_iocs(snap, entry: dict, loaded: LoadedCase) -> None:
+    """Check the snapshot against the indicator lists the case was set to use."""
+    from memtriage import iocs
+    try:
+        ind = iocs.load(entry.get("paths") or [])
+    except (OSError, ValueError) as exc:
+        snap.plugin_ok["iocs"] = False  # the rule reports "not checked"
+        entry["error"] = str(exc)
+        return
+    snap.iocs = ind
+    snap.ioc_hits = iocs.match_case(loaded, ind)
+    snap.plugin_ok["iocs"] = True
+
+
+def set_iocs(case_root: Path, paths=None) -> None:
+    """Check a case against indicator lists (STIX bundles or text files) from now on, or
+    stop (``None`` or empty). Call load_case afterwards to re-score."""
+    case = Case(Path(case_root))
+    manifest = case.read_manifest()
+    if not paths:
+        manifest.pop("iocs", None)
+    else:
+        from memtriage import iocs
+        ind = iocs.load(paths)  # fail now, not on every load
+        manifest["iocs"] = {"paths": [str(Path(p).resolve()) for p in paths],
+                            "summary": ind.summary()}
+    case.write_manifest(manifest)
 
 
 def set_baseline(case_root: Path, source: str | Path | None) -> None:

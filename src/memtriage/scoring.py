@@ -698,6 +698,20 @@ def _strip_namespace(name: str) -> str:
     return re.sub(r"^\d+\\BaseNamedObjects\\", "", name)
 
 
+@rule("ioc_match", requires=("iocs",))
+def _ioc_match(proc, snap, cfg):
+    seen = set()
+    for hit in snap.ioc_hits:
+        if hit.pid != proc.pid or hit.system or hit.indicator.id in seen:
+            continue
+        seen.add(hit.indicator.id)
+        ind = hit.indicator
+        yield ((f"Matches known indicator '{ind.name}' from {Path(ind.source).name}: "
+                f"{hit.what}"),
+               {"indicator": ind.id, "name": ind.name, "source": ind.source,
+                "pattern": ind.pattern, "matched": hit.what})
+
+
 @rule("known_mutex", requires=("handles",))
 def _known_mutex(proc, snap, cfg):
     for pattern, family in (cfg.get("mutexes") or {}).items():
@@ -851,6 +865,21 @@ def system_findings(snap: Snapshot, config: dict) -> list[SystemFinding]:
     if cfg.get("enabled", True):
         out += _persistence(snap, cfg, writable, cmd, images)
     out += _console_commands(snap, rules.get("console_history") or {}, cmd)
+    ioc_cfg = rules.get("ioc_match") or {}
+    if ioc_cfg.get("enabled", True):
+        seen = set()
+        for hit in snap.ioc_hits:
+            if not hit.system or (hit.indicator.id, hit.what) in seen:
+                continue
+            seen.add((hit.indicator.id, hit.what))
+            ind = hit.indicator
+            out.append(SystemFinding(
+                "ioc_match", int(ioc_cfg.get("weight", 40)),
+                f"Matches known indicator '{ind.name}' from {Path(ind.source).name}: "
+                f"{hit.what}",
+                {"indicator": ind.id, "name": ind.name, "source": ind.source,
+                 "pattern": ind.pattern, "matched": hit.what},
+                [hit.pid] if hit.pid is not None else []))
     out += _baseline_system_findings(snap, config, out, images)
     for f in out:
         f.attack = techniques_for(f.id, f.evidence)
@@ -1021,7 +1050,7 @@ class ScoreResult:
 
 # Inputs that only exist when the user opts in (fingerprint lookups send hashes to
 # outside services). Never running them is a choice, not a gap worth reporting.
-OPT_IN_INPUTS = {"lookups", "baseline"}
+OPT_IN_INPUTS = {"lookups", "baseline", "iocs"}
 
 
 BASELINE_RULES = {"new_program", "new_parent", "new_module", "new_listener"}

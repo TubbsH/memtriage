@@ -255,6 +255,9 @@ class Snapshot:
     # memtriage.baseline.Baseline / .Diff when the case is compared with a baseline
     baseline: object | None = None
     baseline_diff: object | None = None
+    # memtriage.iocs.IndicatorSet / its Hits when the case is checked against lists
+    iocs: object | None = None
+    ioc_hits: list = field(default_factory=list)
 
     def regions_for(self, pid: int) -> list[InjectedRegion]:
         return [r for r in self.regions if r.pid == pid]

@@ -309,6 +309,13 @@ rules:
       - f34d5f2d4577ed6d9ceec516c1f5a744   # every .NET executable (only imports mscoree)
 
   # --- Handles, services, autostart --------------------------------------------------
+  ioc_match:
+    enabled: true
+    weight: 40
+    description: Matches an indicator from a list the case is checked against (a STIX
+      bundle, such as another machine's memtriage export or a threat feed, or a text list
+      of hashes, IPs, domains, mutexes and file names). Opt-in; per indicator matched.
+
   known_mutex:
     enabled: true
     weight: 35

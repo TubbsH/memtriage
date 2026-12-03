@@ -226,6 +226,23 @@ pre {{ background-color: #f6f7f9; border: 1px solid #e3e7eb; padding: 8px;
                 f"<td class='mono wrap'>{e(where)}</td></tr>")
         add("</table>")
 
+    # --- indicator lists ------------------------------------------------------------------
+    if snap.iocs is not None:
+        matched: dict[str, list] = {}
+        for h in snap.ioc_hits:
+            matched.setdefault(h.indicator.id, []).append(h)
+        add(f"<h2>Known indicators</h2><p>Checked against {e(snap.iocs.summary())}: "
+            f"<b>{len(matched)} matched</b>.</p>")
+        if matched:
+            add("<table cellspacing='0' cellpadding='4'><tr><th>Indicator</th><th>List</th>"
+                "<th>Found</th></tr>")
+            for group in matched.values():
+                ind = group[0].indicator
+                found = "<br>".join(e(h.what) for h in group[:10])
+                add(f"<tr><td class='wrap'>{e(ind.name)}</td>"
+                    f"<td>{e(Path(ind.source).name)}</td><td class='wrap'>{found}</td></tr>")
+            add("</table>")
+
     # --- typed commands and scheduled tasks -----------------------------------------------
     flagged_cmds = {(sf.evidence.get("host_pid"), sf.evidence.get("slot")):
                     ", ".join(sf.evidence.get("matched") or [])
