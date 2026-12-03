@@ -131,6 +131,10 @@ Both only touch files in your case folder, never the original computer.
   download a community rule set such as [YARA Forge](https://yarahq.github.io/) and set
   it under **Tools → YARA rules folder…** to have known malware families named
   automatically.
+- **Baseline (compare with a clean machine):** analyze a memory image of a machine you
+  know is clean, then **Tools → Create baseline from this case…**. Open a suspect case
+  and choose **Tools → Compare with baseline…**: the **Baseline** tab lists everything the
+  suspect machine has that the clean one doesn't, and normal noise is scored down.
 - **Fingerprint lookups (threat intelligence):** click **Look up fingerprints** in the
   Code tab to ask VirusTotal and MalwareBazaar whether they already know a file. Only its
   hashes are sent, never the file, and you need free API keys first (**Tools →
@@ -304,6 +308,8 @@ memtriage files case/ --yara D:\rules      # re-scan with your own YARA rules to
 memtriage lookup case/ --pid 4242         # hash lookups on VirusTotal / MalwareBazaar (opt-in)
 memtriage attack case/ -o layer.json      # MITRE ATT&CK techniques + Navigator layer
 memtriage stix case/ --tlp green          # STIX 2.1 indicator bundle (MISP, OpenCTI, SIEMs)
+memtriage baseline create clean/ -o gold.json   # fingerprint of known-clean images
+memtriage baseline set case/ gold.json    # compare with it and re-score (show / clear)
 memtriage quarantine case/                # defang extracted files of high+ processes
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
 memtriage restore case/ --all             # turn quarantined files back into raw files
@@ -365,6 +371,10 @@ silently treated as clean.
 | `lsass_access` | 35 | Holds a handle to lsass.exe that can read its memory (credential theft), unless it's a Windows component that legitimately does |
 | `autostart_entry` | 20-25 | Its program, or its user-writable folder, is in a Run/RunOnce key |
 | `suspicious_service` | 30 | Runs as a service from a user-writable folder, or the service launches a shell |
+| `new_program` | 10 | Baseline only: a program the clean machines never ran, or ran from another folder |
+| `new_parent` | 10 | Baseline only: a familiar program started by a parent it never had there |
+| `new_module` | 10 | Baseline only: a familiar program loaded DLLs it never loaded there |
+| `new_listener` | 10 | Baseline only: listens on a port it never listened on there |
 | `reputation` | 15-40 each | Opt-in lookups: VirusTotal engines flag an extracted file (40 at 5+ engines), MalwareBazaar knows its SHA-256 (40), or its import hash matches known samples of one family (25) |
 
 **System findings.** Some evidence doesn't belong to one running process: a Run/RunOnce
@@ -453,6 +463,52 @@ process score they were seen in, with the evidence as each technique's comment. 
 WannaCry image the map covers execution (T1204.002), persistence (T1547.001 Run key,
 T1543.003), defense evasion (T1036.007, T1222.001 `icacls /grant Everyone:F`),
 command and control (T1090.003 Tor, T1105) and impact (T1486, T1490).
+
+## Baseline diff
+
+Memory analysis is easiest when you know what *normal* looks like. A **baseline** is a
+small fingerprint (JSON, about 80 KB) of one or more known-clean memory images of the same
+kind of machine, such as an organization's standard build: which programs run and from
+where, who starts them, which DLLs each loads, services, autostart entries, listening
+ports, and the signals memtriage raises on those clean machines anyway.
+
+```
+memtriage baseline create clean1/ clean2/ -o gold.baseline.json
+memtriage baseline set case/ gold.baseline.json    # compare and re-score
+memtriage baseline show case/                      # everything new, by category
+memtriage baseline clear case/                     # stop comparing
+memtriage analyze image.raw -o case/ --baseline gold.baseline.json
+```
+
+In the app: **Tools → Create baseline from this case…** (it warns if the case has high or
+critical findings, since a baseline's malware would become "normal"), **Tools → Compare
+with baseline…** and **Tools → Stop comparing with baseline**. A case folder can be used
+as a baseline directly too.
+
+Compared with a baseline:
+
+- **Known noise is discounted, not hidden.** A signal the clean machines raise too (same
+  rule, same program, same detail) keeps its reason but is weighted ×0.25
+  (`baseline.known_signal_discount`), marked *also on the baseline machines*.
+- **New things become low-weight signals** (10 each): a program the clean machines never
+  ran or ran from another folder, a familiar program with a new parent or new DLLs, and a
+  new listening port. Ports Windows hands out at random (49152 and up) are ignored.
+- **New services and autostart entries become system findings** (20 each). Ones already
+  flagged as persistence are marked *not in the baseline* instead of listed twice.
+- The **Baseline** tab, `baseline show` and the report list everything new; double-click
+  an item to open its process.
+
+Paths are compared without drive letters, with environment variables expanded and user
+names generalized (`\users\*\`), so the same software matches across machines and
+accounts. A baseline from a different Windows version or architecture produces a clear
+warning, because almost everything differs and the differences mean nothing.
+
+**Tested:** a baseline built from MemLabs Lab 1 and compared with Lab 1 itself reports 0
+new items, and the image's one LOW signal (svchost JIT memory) drops from 15 to 4. Compared
+with the WannaCry image (32-bit, while Lab 1 is 64-bit) it warns about the mismatch;
+WannaCry's four processes still rank first and its programs, Tor listening port 9050 and
+`tkwnjpfsktmsg478` Run value all show up as new. A proper same-build comparison needs a
+second clean image of the same kind of machine.
 
 ## STIX indicator export
 
@@ -689,6 +745,7 @@ windowed app ran Volatility through the bundled runner with no console window.
 - [x] Fingerprint lookups (VirusTotal, MalwareBazaar, imphash)
 - [x] MITRE ATT&CK mapping and Navigator layer export
 - [x] STIX 2.1 indicator export
+- [x] Baseline diff against known-clean images
 
 ## License
 

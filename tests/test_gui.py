@@ -552,3 +552,36 @@ def test_export_stix(opened, monkeypatch, tmp_path):
     assert any(o["type"] == "marking-definition" and o["definition"] == {"tlp": "green"}
                for o in bundle["objects"])
     assert "TLP:GREEN" in opened.statusBar().currentMessage()
+
+
+# --- baseline diff ---------------------------------------------------------------------
+
+def test_baseline_flow(opened, monkeypatch, tmp_path):
+    import json
+
+    from PySide6.QtWidgets import QMessageBox
+
+    view = opened.view
+    assert view.tabs.tabText(view.tab_baseline) == "Baseline"
+    assert "Not compared with a baseline" in view.baseline_note.text()
+
+    out = tmp_path / "clean.baseline.json"
+    monkeypatch.setattr(QMessageBox, "question",
+                        lambda *a, **k: QMessageBox.StandardButton.Yes)  # "has findings"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    opened.create_baseline()
+    data = json.loads(out.read_text())
+    data["processes"].pop("powershell.exe")
+    out.write_text(json.dumps(data))
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(out), ""))
+    opened.choose_baseline()
+    assert view.tabs.tabText(view.tab_baseline) == "Baseline (1 new)"
+    assert view.tabs.currentIndex() == view.tab_baseline
+    top = view.baseline_tree.topLevelItem(0)
+    assert top.text(0) == "New programs (1)" and top.child(0).text(0) == "powershell.exe"
+    view._attack_activated(top.child(0), 0)                     # opens the process
+    assert view.current_pid() == 4242
+
+    opened.clear_baseline()
+    assert view.tabs.tabText(view.tab_baseline) == "Baseline"

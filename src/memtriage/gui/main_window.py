@@ -206,6 +206,12 @@ class MainWindow(QMainWindow):
         tools.addSeparator()
         self._action(tools, "Ghidra &folder…", self.choose_ghidra_dir)
         self._action(tools, "Fingerprint lookup &keys…", self.edit_lookup_keys)
+        tools.addSeparator()
+        self._action(tools, "Compare with &baseline…", self.choose_baseline, needs_case=True)
+        self._action(tools, "Stop comparing with baseline", self.clear_baseline,
+                     needs_case=True)
+        self._action(tools, "Create baseline from this case…", self.create_baseline,
+                     needs_case=True)
         self._action(tools, "&YARA rules folder…", self.choose_yara_dir)
         self._action(tools, "&Re-scan extracted files (imports, strings, YARA)",
                      self.rescan_files, needs_case=True)
@@ -641,6 +647,56 @@ class MainWindow(QMainWindow):
             failed = f" ({len(run.failed)} failed)" if run.failed else ""
             self.statusBar().showMessage(f"Ghidra analyzed {run.files} file(s) in "
                                          f"{run.seconds:.0f}s{failed}. See the Code tab.")
+
+    # --- baseline diff -----------------------------------------------------------------
+    def choose_baseline(self):
+        from memtriage.pipeline import set_baseline
+
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Compare with baseline", str(self.settings.value("baseline_dir") or ""),
+            "memtriage baseline (*.json)")
+        if not path:
+            return
+        try:
+            set_baseline(self.case.root, path)
+        except (OSError, ValueError) as exc:
+            QMessageBox.warning(self, "Baseline", f"Can't use {path}: {exc}")
+            return
+        self.settings.setValue("baseline_dir", str(Path(path).parent))
+        self.reload_case()
+        d = self.case.snapshot.baseline_diff
+        if d is not None:
+            self.view.tabs.setCurrentIndex(self.view.tab_baseline)
+            self.statusBar().showMessage(f"Compared with {Path(path).name}: {d.total} "
+                                         "new item(s). Scores now include the baseline.")
+            if d.os_mismatch:
+                QMessageBox.warning(self, "Baseline", d.os_mismatch)
+
+    def clear_baseline(self):
+        from memtriage.pipeline import set_baseline
+        set_baseline(self.case.root, None)
+        self.reload_case()
+        self.statusBar().showMessage("No longer comparing with a baseline.")
+
+    def create_baseline(self):
+        from memtriage import baseline
+
+        if any(f.score >= 40 for f in self.case.scores.findings) and QMessageBox.question(
+                self, "Create baseline", "This case has high or critical findings. A "
+                "baseline should come from a machine you know is clean, or its malware "
+                "becomes \"normal\". Create it anyway?") != QMessageBox.StandardButton.Yes:
+            return
+        default = str(Path(str(self.settings.value("baseline_dir") or self.case.root))
+                      / f"{self.case.root.name}.baseline.json")
+        path, _ = QFileDialog.getSaveFileName(self, "Create baseline", default,
+                                              "memtriage baseline (*.json)")
+        if not path:
+            return
+        base = baseline.Baseline()
+        base.add_case(self.case)
+        base.save(Path(path))
+        self.settings.setValue("baseline_dir", str(Path(path).parent))
+        self.statusBar().showMessage(f"Baseline saved to {path}: {base.summary()}.")
 
     # --- fingerprint lookups (opt-in) ------------------------------------------------------
     def lookup_keys(self) -> dict[str, str]:

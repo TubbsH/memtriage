@@ -13,6 +13,7 @@ from memtriage.pipeline import (
     extract_executables,
     load_case,
     run_analysis,
+    set_baseline,
 )
 from memtriage.quarantine import (
     QuarantineError,
@@ -45,6 +46,8 @@ def _select_plugins(selection: str | None):
 def cmd_analyze(args: argparse.Namespace) -> int:
     plugins = _select_plugins(args.plugins)
     config = _load_config_or_exit(args.config)
+    if args.baseline:
+        _baseline_or_exit(args.baseline)  # fail before the slow part
     print(f"memtriage {__version__}: analyzing {args.image} -> {args.output}")
 
     def started(i, total, spec):
@@ -77,6 +80,9 @@ def cmd_analyze(args: argparse.Namespace) -> int:
               f"YARA).")
         _print_yara(outcome.file_analysis.yara)
         _print_ghidra(outcome.file_analysis.ghidra)
+    if args.baseline and outcome.loaded is not None:
+        set_baseline(outcome.loaded.root, args.baseline)
+        outcome.loaded = load_case(outcome.loaded.root, config)
     _print_parse_summary(outcome.loaded)
     _print_scores(outcome.loaded, args.top)
     loaded = outcome.loaded
@@ -129,6 +135,15 @@ def _print_scores(loaded: LoadedCase, top: int) -> None:
     flagged = [f for f in result.findings if f.score > 0]
     print(f"\nScored into {loaded.root / 'findings.json'}: "
           f"{len(flagged)} of {len(result.findings)} processes flagged.")
+    bdiff = loaded.snapshot.baseline_diff
+    if bdiff is not None:
+        counts = ", ".join(f"{n} {what}" for what, n in bdiff.counts().items() if n)
+        print(f"  Compared with baseline {loaded.manifest['baseline']['path']}: "
+              f"{counts or 'nothing new'}.")
+        if bdiff.os_mismatch:
+            print(f"  WARNING: {bdiff.os_mismatch}")
+    elif (loaded.manifest.get("baseline") or {}).get("error"):
+        print(f"  Baseline could not be loaded: {loaded.manifest['baseline']['error']}")
     if result.skipped_rules:
         print("  Not checked (plugin failed or missing): " + ", ".join(
             f"{rule} [{'/'.join(missing)}]" for rule, missing in result.skipped_rules.items()))
@@ -488,6 +503,87 @@ def cmd_stix(args: argparse.Namespace) -> int:
     return 0
 
 
+def _baseline_or_exit(source: str):
+    from memtriage import baseline
+    try:
+        return baseline.load(source)
+    except (OSError, ValueError) as exc:
+        raise SystemExit(f"error: cannot use baseline {source}: {exc}") from exc
+
+
+def cmd_baseline_create(args: argparse.Namespace) -> int:
+    from memtriage import baseline
+    for c in args.cases:
+        _load_or_exit(c)  # clear error for a non-case folder
+    base = baseline.create(args.cases)
+    out = base.save(Path(args.output))
+    print(f"Baseline written to {out}: {base.summary()}.")
+    if base.signals:
+        print("Signals these clean images raise anyway (discounted when comparing):")
+        for key in sorted(base.signals):
+            rule, proc, detail = key.split("|", 2)
+            print(f"  {rule} in {proc}" + (f" ({detail})" if detail else ""))
+    return 0
+
+
+def cmd_baseline_set(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    _baseline_or_exit(args.baseline)
+    set_baseline(loaded.root, args.baseline)
+    loaded = load_case(loaded.root, loaded.config)
+    _print_baseline_diff(loaded, args.limit)
+    _print_scores(loaded, args.top)
+    return 0
+
+
+def cmd_baseline_clear(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    set_baseline(loaded.root, None)
+    print("No longer comparing with a baseline.")
+    _print_scores(load_case(loaded.root, loaded.config), args.top)
+    return 0
+
+
+def cmd_baseline_show(args: argparse.Namespace) -> int:
+    loaded = _load_or_exit(args.case)
+    if loaded.snapshot.baseline_diff is None:
+        print("This case isn't compared with a baseline. Set one with: memtriage baseline "
+              "set CASE BASELINE.json")
+        return 1
+    _print_baseline_diff(loaded, args.limit)
+    return 0
+
+
+def _print_baseline_diff(loaded: LoadedCase, limit: int) -> None:
+    d, snap = loaded.snapshot.baseline_diff, loaded.snapshot
+    base = loaded.snapshot.baseline
+    print(f"Baseline: {loaded.manifest['baseline']['path']}\n  {base.summary()}")
+    if d.os_mismatch:
+        print(f"  WARNING: {d.os_mismatch}")
+
+    def section(title, rows):
+        print(f"\n{title}: {len(rows)}")
+        for row in rows[:limit]:
+            print(f"  {row}")
+        if len(rows) > limit:
+            print(f"  ... {len(rows) - limit} more (--limit)")
+
+    section("New programs", [f"{name} (PID {pid}): {path}" for pid, name, path
+                             in d.new_processes])
+    section("New parent/child pairs", [f"{name} (PID {pid}) started by {parent}"
+                                       for pid, name, parent in d.new_parents])
+    section("New DLLs in familiar programs", [
+        f"{snap.processes[pid].name} (PID {pid}): {dll}"
+        for pid, dlls in d.new_modules.items() for dll in dlls])
+    section("New or changed services", [
+        f"{name}: {prog}{' (program changed)' if changed else ''}"
+        for name, prog, changed in d.new_services])
+    section("New autostart entries", [f"{a.name}: {a.data} ({a.key})"
+                                      for a in d.new_autostarts])
+    section("New listening ports", [f"{owner} (PID {pid}): {proto} {port}"
+                                    for pid, owner, proto, port in d.new_listeners])
+
+
 def cmd_default_config(_args: argparse.Namespace) -> int:
     sys.stdout.write(default_config_text())
     return 0
@@ -524,6 +620,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--top", type=int, default=10, help="flagged processes to print (default 10)")
     p.add_argument("--yara", action="append", metavar="DIR",
                    help="extra YARA rules folder or file (repeatable)")
+    p.add_argument("--baseline", help="compare with this baseline (.json or clean case)")
     p.add_argument("--ghidra", action="store_true",
                    help="also analyze the extracted files with Ghidra (slower)")
     p.add_argument("--ghidra-dir", help="Ghidra install folder (default: auto-detect)")
@@ -672,6 +769,32 @@ def build_parser() -> argparse.ArgumentParser:
                    help="Traffic Light Protocol marking: who may see it (default amber)")
     p.add_argument("--config", help="scoring.yaml to merge over the defaults")
     p.set_defaults(func=cmd_stix)
+
+    p = sub.add_parser(
+        "baseline", help="compare cases with known-clean images (baseline diff)",
+        description="A baseline is a fingerprint of known-clean memory images of the same "
+                    "kind of machine. Compared with one, a case's new programs, DLLs, "
+                    "services, autostart entries and listening ports stand out, and "
+                    "signals the clean machines raise too are discounted.")
+    bsub = p.add_subparsers(dest="baseline_command", required=True)
+    b = bsub.add_parser("create", help="make a baseline from clean case folders")
+    b.add_argument("cases", nargs="+", help="case folder(s) of clean images")
+    b.add_argument("-o", "--output", required=True, help="baseline file to write (.json)")
+    b.set_defaults(func=cmd_baseline_create)
+    b = bsub.add_parser("set", help="compare a case with a baseline and re-score")
+    b.add_argument("case", help="case folder")
+    b.add_argument("baseline", help="baseline .json (or a clean case folder)")
+    b.add_argument("--top", type=int, default=10, help="flagged processes to print")
+    b.add_argument("--limit", type=int, default=15, help="items to print per section")
+    b.set_defaults(func=cmd_baseline_set)
+    b = bsub.add_parser("show", help="list what a case has that its baseline doesn't")
+    b.add_argument("case", help="case folder")
+    b.add_argument("--limit", type=int, default=50, help="items to print per section")
+    b.set_defaults(func=cmd_baseline_show)
+    b = bsub.add_parser("clear", help="stop comparing a case with a baseline")
+    b.add_argument("case", help="case folder")
+    b.add_argument("--top", type=int, default=10, help="flagged processes to print")
+    b.set_defaults(func=cmd_baseline_clear)
 
     p = sub.add_parser("default-config", help="print the default scoring.yaml to customize")
     p.set_defaults(func=cmd_default_config)

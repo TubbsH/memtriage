@@ -24,6 +24,15 @@ sensitive_processes:
   rules: [injected_pe, injected_code, hollowed_process, unlinked_module, peb_masquerade,
           unexpected_network]
 
+# Comparing with a baseline (memtriage baseline set CASE BASELINE).
+baseline:
+  # A signal the clean baseline machines raised too (same rule, same program) is kept
+  # but its weight is multiplied by this. 0 hides it, 1 ignores the baseline.
+  known_signal_discount: 0.25
+  # System findings for services and autostart entries the baseline doesn't have.
+  new_service_weight: 20
+  new_autostart_weight: 20
+
 rules:
   # --- Code injection and process tampering ---------------------------------------
   injected_pe:
@@ -333,6 +342,27 @@ rules:
     enabled: true
     run_key_weight: 30
     service_weight: 35
+
+  # --- Baseline diff (only when the case is compared with a clean baseline) -----------
+  new_program:
+    enabled: true
+    weight: 10
+    description: A program that never ran on the baseline machines, or ran from a
+      different folder there.
+  new_parent:
+    enabled: true
+    weight: 10
+    description: A familiar program started by a parent it never had on the baseline
+      machines (e.g. cmd.exe started by Word).
+  new_module:
+    enabled: true
+    weight: 10
+    description: A familiar program loaded DLLs it never loaded on the baseline machines.
+  new_listener:
+    enabled: true
+    weight: 10
+    description: Listens on a network port the same program never listened on in the
+      baseline.
 
   # --- Behavior --------------------------------------------------------------------
   suspicious_cmdline:

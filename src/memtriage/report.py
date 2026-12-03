@@ -222,6 +222,38 @@ pre {{ background-color: #f6f7f9; border: 1px solid #e3e7eb; padding: 8px;
                 f"<td class='mono wrap'>{e(where)}</td></tr>")
         add("</table>")
 
+    # --- baseline ---------------------------------------------------------------------------
+    bdiff = snap.baseline_diff
+    if bdiff is not None:
+        add("<h2>Compared with baseline</h2>")
+        add(f"<p>{e(manifest.get('baseline', {}).get('path', ''))}: "
+            f"{e(snap.baseline.summary())}.</p>")
+        if bdiff.os_mismatch:
+            add(f'<p class="note"><b>Warning:</b> {e(bdiff.os_mismatch)}</p>')
+        rows = [("New programs", [f"{n} (PID {pid}): {p}" for pid, n, p
+                                  in bdiff.new_processes]),
+                ("New parent/child pairs", [f"{n} (PID {pid}) started by {par}"
+                                            for pid, n, par in bdiff.new_parents]),
+                ("New DLLs in familiar programs", [
+                    f"{snap.processes[pid].name} (PID {pid}): {dll}"
+                    for pid, dlls in bdiff.new_modules.items() for dll in dlls]),
+                ("New or changed services", [f"{n}: {p}" + (" (program changed)" if c
+                                                              else "")
+                                             for n, p, c in bdiff.new_services]),
+                ("New autostart entries", [f"{a.name}: {a.data}"
+                                           for a in bdiff.new_autostarts]),
+                ("New listening ports", [f"{o} (PID {pid}): {pr} {po}"
+                                         for pid, o, pr, po in bdiff.new_listeners])]
+        add("<table cellspacing='0' cellpadding='4'><tr><th>What's new</th>"
+            "<th class='num'>Count</th><th>Items</th></tr>")
+        for title, items in rows:
+            shown = "<br>".join(e(i) for i in items[:25])
+            if len(items) > 25:
+                shown += f"<br><span class='muted'>... {len(items) - 25} more</span>"
+            add(f"<tr><td>{e(title)}</td><td class='num'>{len(items)}</td>"
+                f"<td class='mono wrap'>{shown or '—'}</td></tr>")
+        add("</table>")
+
     # --- ATT&CK ----------------------------------------------------------------------------
     from memtriage import attack
     techniques = attack.observed(scores)

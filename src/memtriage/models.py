@@ -216,6 +216,9 @@ class Snapshot:
     autostarts: list[AutostartEntry] = field(default_factory=list)
     # plugin key -> did it run successfully. Lets scoring tell "clean" from "not checked".
     plugin_ok: dict[str, bool] = field(default_factory=dict)
+    # memtriage.baseline.Baseline / .Diff when the case is compared with a baseline
+    baseline: object | None = None
+    baseline_diff: object | None = None
 
     def regions_for(self, pid: int) -> list[InjectedRegion]:
         return [r for r in self.regions if r.pid == pid]

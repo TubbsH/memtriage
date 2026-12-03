@@ -188,12 +188,29 @@ class CaseView(QWidget):
             "Navigator layer saves the map for the ATT&CK Navigator."))
         att_lay.addWidget(self.attack, 1)
 
+        # baseline diff: what this image has that the clean baseline doesn't
+        self.baseline_note = plain_label()
+        self.baseline_tree = QTreeWidget()
+        self.baseline_tree.setHeaderLabels(["What's new", "PID", "Details"])
+        self.baseline_tree.setWordWrap(True)
+        self.baseline_tree.header().setSectionResizeMode(
+            0, QHeaderView.ResizeMode.ResizeToContents)
+        self.baseline_tree.header().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.ResizeToContents)
+        self.baseline_tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self.baseline_tree.itemActivated.connect(self._attack_activated)
+        baseline_tab = QWidget()
+        base_lay = QVBoxLayout(baseline_tab)
+        base_lay.addWidget(self.baseline_note)
+        base_lay.addWidget(self.baseline_tree, 1)
+
         self.tabs = QTabWidget()
         self.tabs.addTab(split, "Findings")
         self.tabs.addTab(tree_tab, "Process tree")
         self.tabs.addTab(self.plugins, "Plugins")
         self.tab_system = self.tabs.addTab(system_tab, "System")
         self.tab_attack = self.tabs.addTab(attack_tab, "ATT&&CK")
+        self.tab_baseline = self.tabs.addTab(baseline_tab, "Baseline")
 
         layout = QVBoxLayout(self)
         layout.addLayout(summary)
@@ -237,6 +254,7 @@ class CaseView(QWidget):
         self._fill_plugins(plugins)
         self._fill_system(case)
         self._fill_attack(case)
+        self._fill_baseline(case)
         if selected is None or not self.select_pid(selected, switch_tab=False):
             self._select_first()
         self._update_empty()
@@ -321,6 +339,56 @@ class CaseView(QWidget):
             top.setExpanded(True)
         self.tabs.setTabText(self.tab_attack, f"ATT&&CK ({len(techniques)})" if techniques
                              else "ATT&&CK")
+
+    def _fill_baseline(self, case: LoadedCase):
+        self.baseline_tree.clear()
+        d, snap = case.snapshot.baseline_diff, case.snapshot
+        entry = case.manifest.get("baseline") or {}
+        if d is None:
+            text = ("Not compared with a baseline. A baseline is a fingerprint of known-clean "
+                    "machines like this one; compared with it, new programs, DLLs, services, "
+                    "autostart entries and ports stand out, and signals the clean machines "
+                    "raise too are discounted. Tools → Create baseline from this case… "
+                    "(on a clean image), then Tools → Compare with baseline….")
+            if entry.get("error"):
+                text = f"The baseline could not be loaded: {entry['error']}"
+            self.baseline_note.setText(text)
+            self.baseline_tree.hide()
+            self.tabs.setTabText(self.tab_baseline, "Baseline")
+            return
+        self.baseline_tree.show()
+        text = f"Compared with {entry.get('path')}: {snap.baseline.summary()}."
+        if d.os_mismatch:
+            text += f"\n\nWARNING: {d.os_mismatch}"
+        self.baseline_note.setText(text)
+
+        def group(title, rows):
+            top = QTreeWidgetItem([f"{title} ({len(rows)})", "", ""])
+            font = top.font(0)
+            font.setBold(True)
+            top.setFont(0, font)
+            for what, pid, details in rows[:500]:
+                item = QTreeWidgetItem([what, str(pid) if pid else "", details])
+                item.setToolTip(2, details)
+                item.setData(0, Qt.ItemDataRole.UserRole, pid or None)
+                top.addChild(item)
+            self.baseline_tree.addTopLevelItem(top)
+            top.setExpanded(len(rows) <= 30)
+
+        group("New programs", [(name, pid, path) for pid, name, path in d.new_processes])
+        group("New parent/child pairs", [(name, pid, f"started by {parent}")
+                                         for pid, name, parent in d.new_parents])
+        group("New DLLs in familiar programs", [
+            (snap.processes[pid].name, pid, dll)
+            for pid, dlls in d.new_modules.items() for dll in dlls])
+        group("New or changed services", [
+            (name, None, prog + (" (program changed)" if changed else ""))
+            for name, prog, changed in d.new_services])
+        group("New autostart entries", [(a.name, None, f"{a.data}  ({a.key})")
+                                        for a in d.new_autostarts])
+        group("New listening ports", [(owner, pid, f"{proto} {port}")
+                                      for pid, owner, proto, port in d.new_listeners])
+        self.tabs.setTabText(self.tab_baseline, f"Baseline ({d.total} new)")
 
     def _attack_activated(self, item, _column):
         pid = item.data(0, Qt.ItemDataRole.UserRole)

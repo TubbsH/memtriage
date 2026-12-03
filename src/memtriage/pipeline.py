@@ -113,8 +113,11 @@ class AnalysisOutcome:
         return sum(1 for r in self.results if not r.ok)
 
 
-def load_case(root: Path, config: dict | None = None) -> LoadedCase:
-    """Parse and score an existing case folder, writing snapshot.json and findings.json."""
+def load_case(root: Path, config: dict | None = None, use_baseline: bool = True,
+              write: bool = True) -> LoadedCase:
+    """Parse and score an existing case folder, writing snapshot.json and findings.json
+    (unless ``write`` is False). ``use_baseline=False`` ignores the case's baseline, as
+    when the case is itself read to build a baseline."""
     case = Case(Path(root))
     if not case.exists():
         raise FileNotFoundError(f"No memtriage case at {case.root} (missing manifest.json)")
@@ -129,10 +132,42 @@ def load_case(root: Path, config: dict | None = None) -> LoadedCase:
     if manifest.get("lookups"):
         plugin_ok["lookups"] = bool(manifest["lookups"].get("ok"))
     snap = build_snapshot(case.root, plugin_ok=plugin_ok)
-    case.write_json("snapshot.json", snap.to_dict())
+    if manifest.get("baseline") and use_baseline:
+        _attach_baseline(snap, case.root, manifest["baseline"], config)
     scores = score_snapshot(snap, config)
-    case.write_json("findings.json", scores.to_dict())
+    if write:
+        case.write_json("snapshot.json", snap.to_dict())
+        case.write_json("findings.json", scores.to_dict())
     return LoadedCase(case, manifest, snap, scores, config)
+
+
+def _attach_baseline(snap, root: Path, entry: dict, config: dict) -> None:
+    """Compare the snapshot with the baseline the case was set to compare against."""
+    from memtriage import baseline
+    try:
+        base = baseline.load(entry["path"], config)
+    except (OSError, ValueError, KeyError) as exc:
+        snap.plugin_ok["baseline"] = False  # rules report "not checked"
+        entry["error"] = str(exc)
+        return
+    snap.baseline = base
+    snap.baseline_diff = baseline.diff(snap, base, root)
+    snap.plugin_ok["baseline"] = True
+
+
+def set_baseline(case_root: Path, source: str | Path | None) -> None:
+    """Compare a case with ``source`` (a baseline .json or a clean case folder) from now
+    on, or stop comparing (``None``). Call load_case afterwards to re-score."""
+    case = Case(Path(case_root))
+    manifest = case.read_manifest()
+    if source is None:
+        manifest.pop("baseline", None)
+    else:
+        from memtriage import baseline
+        base = baseline.load(source)  # fail now, not on every load
+        manifest["baseline"] = {"path": str(Path(source).resolve()),
+                                "summary": base.summary()}
+    case.write_manifest(manifest)
 
 
 def analyze_files(case_root: Path, pids: Sequence[int] | None = None,

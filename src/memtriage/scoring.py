@@ -606,6 +606,53 @@ def _reputation(proc, snap, cfg):
                         "weight_override": int(cfg.get("mb_imphash_weight", 0))})
 
 
+# --- baseline diff (memtriage.baseline) ----------------------------------------------
+
+def _bdiff(snap):
+    return snap.baseline_diff
+
+
+@rule("new_program", requires=("baseline",))
+def _new_program(proc, snap, cfg):
+    for pid, name, path in _bdiff(snap).new_processes:
+        if pid == proc.pid:
+            known = snap.baseline.processes.get(name.strip().lower())
+            if known:
+                yield ((f"{name} ran from {path} here, but only from "
+                        f"{', '.join(sorted(known)[:2])} on the baseline machines"),
+                       {"path": path, "baseline_paths": sorted(known)[:10]})
+            else:
+                yield (f"{name} never ran on the baseline machines", {"path": path})
+
+
+@rule("new_parent", requires=("baseline",))
+def _new_parent(proc, snap, cfg):
+    for pid, name, parent in _bdiff(snap).new_parents:
+        if pid == proc.pid:
+            yield ((f"{name} was started by {parent}, which never started it on the "
+                   f"baseline machines"), {"parent": parent})
+
+
+@rule("new_module", requires=("baseline",))
+def _new_module(proc, snap, cfg):
+    dlls = _bdiff(snap).new_modules.get(proc.pid)
+    if dlls:
+        names = [d.rsplit("\\", 1)[-1] for d in dlls]
+        yield ((f"Loaded {len(dlls)} DLL{'s' if len(dlls) != 1 else ''} it never loaded "
+                f"on the baseline machines: {', '.join(names[:5])}"
+                f"{' ...' if len(names) > 5 else ''}"), {"modules": dlls[:50]})
+
+
+@rule("new_listener", requires=("baseline",))
+def _new_listener(proc, snap, cfg):
+    ports = [(proto, port) for pid, _o, proto, port in _bdiff(snap).new_listeners
+             if pid == proc.pid]
+    if ports:
+        shown = ", ".join(f"{proto} {port}" for proto, port in ports[:5])
+        yield (f"Listens on port(s) it never listened on in the baseline: {shown}",
+               {"ports": [{"proto": p, "port": n} for p, n in ports]})
+
+
 # --- handles, services, autostart --------------------------------------------------------
 
 def _strip_namespace(name: str) -> str:
@@ -791,9 +838,59 @@ def system_findings(snap: Snapshot, config: dict) -> list[SystemFinding]:
             {"service": s.name, "display": s.display, "binary": s.binary,
              "binary_registry": s.binary_registry, "state": s.state, "start": s.start},
             [s.pid] if s.pid else []))
+    out += _baseline_system_findings(snap, config, out, images)
     for f in out:
         f.attack = techniques_for(f.id, f.evidence)
     out.sort(key=lambda f: -f.weight)
+    return out
+
+
+def _baseline_system_findings(snap, config, existing, images) -> list[SystemFinding]:
+    """Services and autostart entries the baseline machines don't have. Ones already
+    flagged as persistence just get a note instead of a second finding."""
+    d = snap.baseline_diff
+    if d is None:
+        return []
+    cfg = config.get("baseline") or {}
+    out = []
+    flagged_runs = {(f.evidence.get("key"), f.evidence.get("name")): f for f in existing
+                    if f.id == "autostart_run_key"}
+    flagged_services = {f.evidence.get("service"): f for f in existing
+                        if f.id == "suspicious_service"}
+    for a in d.new_autostarts:
+        if (a.key, a.name) in flagged_runs:
+            f = flagged_runs[(a.key, a.name)]
+            f.reason += " [not in the baseline]"
+            f.evidence["new_since_baseline"] = True
+            continue
+        target = program_path(a.data)
+        pids = images.get(normalize_path(target), []) if target else []
+        where = "each logon of that user" if a.user_hive else "every boot"
+        out.append(SystemFinding(
+            "baseline_new_autostart", int(cfg.get("new_autostart_weight", 20)),
+            f"Autostart entry '{a.name}' (runs at {where}) is not in the baseline: "
+            f"{a.data.strip(chr(34))}",
+            {"key": a.key, "name": a.name, "data": a.data, "last_write": a.last_write,
+             "program": target}, pids))
+    for name, prog, changed in d.new_services:
+        if name in flagged_services:
+            f = flagged_services[name]
+            f.reason += (" [binary differs from the baseline]" if changed
+                         else " [not in the baseline]")
+            f.evidence["new_since_baseline"] = True
+            continue
+        svc = next((s for s in snap.services if s.name == name), None)
+        what = ("now runs a different program than on the baseline machines"
+                if changed else "is not in the baseline")
+        out.append(SystemFinding(
+            "baseline_new_service", int(cfg.get("new_service_weight", 20)),
+            f"Service '{name}' {what}: {(svc.binary or svc.binary_registry) if svc else prog}",
+            {"service": name, "binary": svc.binary if svc else None,
+             "binary_registry": svc.binary_registry if svc else None,
+             "state": svc.state if svc else None, "changed": changed,
+             "baseline_program": (snap.baseline.services.get(name.lower())
+                                  if changed else None)},
+            [svc.pid] if svc and svc.pid else []))
     return out
 
 
@@ -819,7 +916,25 @@ class ScoreResult:
 
 # Inputs that only exist when the user opts in (fingerprint lookups send hashes to
 # outside services). Never running them is a choice, not a gap worth reporting.
-OPT_IN_INPUTS = {"lookups"}
+OPT_IN_INPUTS = {"lookups", "baseline"}
+
+
+BASELINE_RULES = {"new_program", "new_parent", "new_module", "new_listener"}
+
+
+def _discount_known(finding, base, config) -> None:
+    """Signals the clean baseline machines raised too: kept, but weighted down."""
+    from memtriage.baseline import signal_key
+    factor = float((config.get("baseline") or {}).get("known_signal_discount", 0.25))
+    for i, s in enumerate(finding.signals):
+        if s.id in BASELINE_RULES:
+            continue
+        if signal_key(s.id, finding.process.name, s.evidence) in base.signals:
+            finding.signals[i] = Signal(
+                s.id, round(s.weight * factor),
+                f"{s.reason} [also on the baseline machines: x{factor:g}]",
+                {**s.evidence, "baseline": "known", "pre_baseline_weight": s.weight},
+                s.attack)
 
 
 def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
@@ -870,6 +985,8 @@ def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
                                                   evidence, attack))
                 else:
                     finding.signals.append(Signal(r.id, w, reason, evidence, attack))
+        if snap.baseline is not None:
+            _discount_known(finding, snap.baseline, config)
         finding.signals.sort(key=lambda s: -s.weight)
         findings.append(finding)
 

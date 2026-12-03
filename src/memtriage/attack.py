@@ -90,6 +90,8 @@ RULES: dict[str, list[str]] = {
     "suspicious_service": ["T1543.003"],
     # system findings
     "autostart_run_key": ["T1547.001"],
+    "baseline_new_autostart": ["T1547.001"],
+    "baseline_new_service": ["T1543.003"],
 }
 
 # rule id -> {label: techniques}, for rules whose signals cover one of several behaviors.

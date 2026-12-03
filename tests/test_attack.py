@@ -11,6 +11,7 @@ from memtriage.pipeline import load_case, run_analysis
 from memtriage.scoring import RULES, load_config
 
 FAKEVOL = str(Path(__file__).parent / "fakevol.py")
+SYSTEM_IDS = {"autostart_run_key", "baseline_new_autostart", "baseline_new_service"}
 
 
 @pytest.fixture
@@ -27,7 +28,7 @@ def signals(loaded, pid):
 
 def test_every_mapped_technique_is_known():
     for rule, techs in attack.RULES.items():
-        assert rule in RULES or rule == "autostart_run_key", rule
+        assert rule in RULES or rule in SYSTEM_IDS, rule
         assert all(t in attack.TECHNIQUES for t in techs), rule
     for rule, labels in attack.DETAIL.items():
         for techs in labels.values():
