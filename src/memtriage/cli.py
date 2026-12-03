@@ -465,6 +465,29 @@ def cmd_attack(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_stix(args: argparse.Namespace) -> int:
+    from memtriage import stix
+
+    loaded = _load_or_exit(args.case, _load_config_or_exit(args.config))
+    out = Path(args.output or loaded.root / "indicators.stix.json")
+    try:
+        path, bundle = stix.write_bundle(loaded, out, min_score=args.min_score, tlp=args.tlp)
+    except ValueError as exc:
+        raise SystemExit(f"error: {exc}") from exc
+    counts = stix.summary(bundle)
+    print(f"STIX 2.1 bundle written to {path} (TLP:{args.tlp.upper()}): "
+          f"{counts.get('indicator', 0)} indicator(s), {counts.get('malware', 0)} malware "
+          f"famil{'y' if counts.get('malware', 0) == 1 else 'ies'}, "
+          f"{counts.get('attack-pattern', 0)} ATT&CK technique(s).")
+    for o in bundle["objects"]:
+        if o["type"] == "indicator":
+            print(f"  {o['pattern']}")
+    if not counts.get("indicator"):
+        print(f"  No process scored {args.min_score} or more; lower --min-score to include "
+              "weaker findings.")
+    return 0
+
+
 def cmd_default_config(_args: argparse.Namespace) -> int:
     sys.stdout.write(default_config_text())
     return 0
@@ -634,6 +657,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-score", type=int, default=1,
                    help="only processes scoring at least this (default 1: all flagged)")
     p.set_defaults(func=cmd_attack)
+
+    p = sub.add_parser(
+        "stix", help="export indicators as a STIX 2.1 bundle (MISP, OpenCTI, SIEMs)",
+        description="Write the case's indicators (extracted-program hashes, malware file "
+                    "names, outside IPs, .onion domains, mutexes, Run keys), the malware "
+                    "families and ATT&CK techniques as a STIX 2.1 JSON bundle.")
+    p.add_argument("case", help="case folder")
+    p.add_argument("-o", "--output", help="output .json (default CASE/indicators.stix.json)")
+    p.add_argument("--min-score", type=int, default=40,
+                   help="only processes scoring at least this (default 40: high and "
+                        "critical)")
+    p.add_argument("--tlp", default="amber", choices=["clear", "green", "amber", "red"],
+                   help="Traffic Light Protocol marking: who may see it (default amber)")
+    p.add_argument("--config", help="scoring.yaml to merge over the defaults")
+    p.set_defaults(func=cmd_stix)
 
     p = sub.add_parser("default-config", help="print the default scoring.yaml to customize")
     p.set_defaults(func=cmd_default_config)

@@ -180,6 +180,7 @@ class MainWindow(QMainWindow):
                      needs_case=True)
         self._action(file, "Export ATT&&CK &Navigator layer…", self.export_attack_layer,
                      needs_case=True)
+        self._action(file, "Export &STIX indicators…", self.export_stix, needs_case=True)
         self._action(file, "Show case folder in &Explorer", self.show_in_explorer,
                      needs_case=True)
         self._action(file, "&Close case", self.close_case, "Ctrl+W", needs_case=True)
@@ -851,6 +852,33 @@ class MainWindow(QMainWindow):
                     f"Techniques suggested by memtriage's evidence in {image}.")
         self.statusBar().showMessage(f"Exported {path}. Open it in the ATT&CK Navigator "
                                      "(Open Existing Layer → Upload from local).")
+
+    def export_stix(self):
+        from PySide6.QtWidgets import QInputDialog
+
+        from memtriage import stix
+
+        levels = ["TLP:AMBER (your organization and its clients)",
+                  "TLP:GREEN (your community)", "TLP:CLEAR (anyone)",
+                  "TLP:RED (named recipients only)"]
+        choice, ok = QInputDialog.getItem(
+            self, "Export STIX indicators", "Indicators of critical and high processes, "
+            "the malware families and ATT&CK techniques, as a STIX 2.1 bundle for MISP, "
+            "OpenCTI or a SIEM.\n\nWho may see it (Traffic Light Protocol)?", levels, 0,
+            False)
+        if not ok:
+            return
+        tlp = choice.split()[0].split(":")[1].lower()
+        default = str(self.case.root / "indicators.stix.json")
+        path, _ = QFileDialog.getSaveFileName(self, "Export STIX indicators", default,
+                                              "STIX 2.1 bundle (*.json)")
+        if not path:
+            return
+        _, bundle = stix.write_bundle(self.case, Path(path), tlp=tlp)
+        counts = stix.summary(bundle)
+        self.statusBar().showMessage(
+            f"Exported {counts.get('indicator', 0)} indicator(s) to {path} "
+            f"(TLP:{tlp.upper()}).")
 
     def show_in_explorer(self):
         root = str(self.case.root)

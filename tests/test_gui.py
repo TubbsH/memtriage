@@ -535,3 +535,20 @@ def test_attack_tab_and_layer_export(opened, monkeypatch, tmp_path):
     monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
     opened.export_attack_layer()
     assert json.loads(out.read_text())["domain"] == "enterprise-attack"
+
+
+def test_export_stix(opened, monkeypatch, tmp_path):
+    import json
+
+    from PySide6.QtWidgets import QInputDialog
+
+    out = tmp_path / "ind.json"
+    monkeypatch.setattr(QInputDialog, "getItem",
+                        lambda *a, **k: ("TLP:GREEN (your community)", True))
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a, **k: (str(out), ""))
+    opened.export_stix()
+    bundle = json.loads(out.read_text())
+    assert bundle["type"] == "bundle"
+    assert any(o["type"] == "marking-definition" and o["definition"] == {"tlp": "green"}
+               for o in bundle["objects"])
+    assert "TLP:GREEN" in opened.statusBar().currentMessage()

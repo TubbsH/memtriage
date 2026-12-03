@@ -118,6 +118,9 @@ Both only touch files in your case folder, never the original computer.
   next to a Plaso disk timeline.
 - **File → Export ATT&CK Navigator layer…**: a map of the techniques found, to open in
   MITRE's ATT&CK Navigator and share with other analysts.
+- **File → Export STIX indicators…**: the fingerprints, names, addresses and registry
+  values of the malware in the standard STIX format, so other security tools can search
+  for them across a whole network.
 
 ### 7. Go deeper (optional)
 
@@ -300,6 +303,7 @@ memtriage files case/ --ghidra            # analyze extracted files; --ghidra ad
 memtriage files case/ --yara D:\rules      # re-scan with your own YARA rules too
 memtriage lookup case/ --pid 4242         # hash lookups on VirusTotal / MalwareBazaar (opt-in)
 memtriage attack case/ -o layer.json      # MITRE ATT&CK techniques + Navigator layer
+memtriage stix case/ --tlp green          # STIX 2.1 indicator bundle (MISP, OpenCTI, SIEMs)
 memtriage quarantine case/                # defang extracted files of high+ processes
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
 memtriage restore case/ --all             # turn quarantined files back into raw files
@@ -449,6 +453,46 @@ process score they were seen in, with the evidence as each technique's comment. 
 WannaCry image the map covers execution (T1204.002), persistence (T1547.001 Run key,
 T1543.003), defense evasion (T1036.007, T1222.001 `icacls /grant Everyone:F`),
 command and control (T1090.003 Tor, T1105) and impact (T1486, T1490).
+
+## STIX indicator export
+
+An indicator is a fact you can search other computers for: a file hash, a program name,
+an address, a registry value. [STIX 2.1](https://oasis-open.github.io/cti-documentation/)
+is the standard JSON format threat-intelligence platforms (MISP, OpenCTI), SIEMs such as
+Microsoft Sentinel, and many EDR tools import them from. `memtriage stix` (or File →
+Export STIX indicators… in the app) writes a bundle with:
+
+| Object | From |
+|---|---|
+| `indicator` `[file:hashes.'SHA-256' = …]` | Programs (and injected PEs) extracted from flagged processes, with their imphash in the description |
+| `indicator` `[file:name = …]` | Program names, only when the name can't be a real program's: it ran from a user-writable folder, used a double extension, or imitated a system name |
+| `indicator` `[ipv4-addr:value = …]` | Outside addresses flagged processes connected to |
+| `indicator` `[domain-name:value = '….onion']` | Tor addresses found in extracted code |
+| `indicator` `[mutex:name = …]` | Mutexes of known malware families |
+| `indicator` `[windows-registry-key:key = … AND …values[*].name = …]` | Run-key values that start programs from user-writable folders, as `HKEY_CURRENT_USER\…` keys |
+| `malware` | Families memtriage named (YARA rule families, known mutexes, MalwareBazaar), linked to their indicators (`indicates`) and techniques (`uses`) |
+| `attack-pattern` | The MITRE ATT&CK techniques, with links to attack.mitre.org; indicators carry their tactics as kill-chain phases |
+| `report`, `identity`, `marking-definition` | Ties it together, names memtriage as the source, and marks it with a TLP level |
+
+Indicators get shared and blocked on, so they should be confident:
+
+- Only processes scoring **40 or more** (high and critical) are exported; change it with
+  `--min-score`.
+- A Windows system program's name (`svchost.exe`, `lsass.exe`, ...) is never exported as
+  an indicator, even when the process is malicious: blocking it would break Windows. The
+  kernel's path is used rather than the PEB's, which malware can spoof.
+- Every export is marked with a **Traffic Light Protocol** level saying who may see it:
+  `amber` by default (your organization and its clients), or `green`, `clear` or `red`
+  (`clear` is written as TLP 1.0's `white`, the version STIX 2.1 defines).
+- IDs are derived from the content, so re-exporting the same evidence gives the same
+  indicator IDs and platforms merge them instead of duplicating.
+
+On the WannaCry image the export has 10 indicators: the SHA-256 of the four malware
+programs as dumped from memory, their names (`@WanaDecryptor@.exe`, `taskhsvc.exe`, the
+dropper's `….bin (1).exe`), WannaCry's two mutexes and the `tkwnjpfsktmsg478` Run-key
+value, plus a WannaCry `malware` object and 9 ATT&CK techniques. MemLabs Lab 1 exports
+nothing (no process scores 40). The tests check every bundle with the OASIS `stix2`
+library and every pattern with the STIX pattern validator.
 
 ## Timeline export (Plaso / Timesketch)
 
@@ -644,6 +688,7 @@ windowed app ran Volatility through the bundled runner with no console window.
 - [x] Optional Ghidra (PyGhidra) stage for extracted files
 - [x] Fingerprint lookups (VirusTotal, MalwareBazaar, imphash)
 - [x] MITRE ATT&CK mapping and Navigator layer export
+- [x] STIX 2.1 indicator export
 
 ## License
 
