@@ -62,7 +62,7 @@ def cmd_analyze(args: argparse.Namespace) -> int:
                                on_plugin_start=started, on_plugin_done=done,
                                extract_level=None if args.extract == "none" else args.extract,
                                ghidra_dir=_ghidra_or_exit(args),
-                               on_ghidra_progress=_ghidra_progress)
+                               on_ghidra_progress=_ghidra_progress, yara_dirs=args.yara)
     except FileNotFoundError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
@@ -73,7 +73,9 @@ def cmd_analyze(args: argparse.Namespace) -> int:
     n = len(outcome.results)
     print(f"\n{n - outcome.failures}/{n} plugins succeeded.")
     if outcome.file_analysis is not None:
-        print(f"Analyzed {outcome.file_analysis.files} extracted file(s) (imports, strings).")
+        print(f"Analyzed {outcome.file_analysis.files} extracted file(s) (imports, strings, "
+              f"YARA).")
+        _print_yara(outcome.file_analysis.yara)
         _print_ghidra(outcome.file_analysis.ghidra)
     _print_parse_summary(outcome.loaded)
     _print_scores(outcome.loaded, args.top)
@@ -303,6 +305,14 @@ def _ghidra_progress(i, n, f):
     print(f"  Ghidra [{i + 1}/{n}] {f}", flush=True)
 
 
+def _print_yara(ruleset) -> None:
+    if ruleset is None:
+        return
+    print(f"YARA: {ruleset.count} rule(s) from {len(ruleset.files)} file(s).")
+    for path, err in ruleset.errors.items():
+        print(f"  skipped {path}: {err}", file=sys.stderr)
+
+
 def _print_ghidra(run) -> None:
     if run is None:
         return
@@ -318,8 +328,10 @@ def cmd_files(args: argparse.Namespace) -> int:
     ghidra_dir = _ghidra_or_exit(args)
     from memtriage.pipeline import analyze_files
     result = analyze_files(loaded.root, args.pid, ghidra_dir=ghidra_dir,
-                           config=loaded.config, on_ghidra_progress=_ghidra_progress)
-    print(f"Analyzed {result.files} extracted file(s) (imports and strings).")
+                           config=loaded.config, on_ghidra_progress=_ghidra_progress,
+                           yara_dirs=args.yara)
+    print(f"Analyzed {result.files} extracted file(s) (imports, strings, YARA).")
+    _print_yara(result.yara)
     _print_ghidra(result.ghidra)
     _print_scores(load_case(loaded.root, loaded.config), args.top)
     return 0
@@ -359,6 +371,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="overwrite an existing case folder")
     p.add_argument("--config", help="scoring.yaml to merge over the defaults")
     p.add_argument("--top", type=int, default=10, help="flagged processes to print (default 10)")
+    p.add_argument("--yara", action="append", metavar="DIR",
+                   help="extra YARA rules folder or file (repeatable)")
     p.add_argument("--ghidra", action="store_true",
                    help="also analyze the extracted files with Ghidra (slower)")
     p.add_argument("--ghidra-dir", help="Ghidra install folder (default: auto-detect)")
@@ -443,6 +457,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("case", help="case folder")
     p.add_argument("--pid", type=int, action="append", help="only this process (repeatable)")
     p.add_argument("--ghidra", action="store_true", help="also run Ghidra (slower)")
+    p.add_argument("--yara", action="append", metavar="DIR",
+                   help="extra YARA rules folder or file (repeatable)")
     p.add_argument("--ghidra-dir", help="Ghidra install folder (default: auto-detect)")
     p.add_argument("--top", type=int, default=10, help="flagged processes to print")
     p.set_defaults(func=cmd_files)

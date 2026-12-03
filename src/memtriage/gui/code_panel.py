@@ -85,7 +85,19 @@ class CodePanel(QWidget):
         s_lay.addWidget(self.string_filter)
         s_lay.addWidget(self.strings, 1)
 
+        self.yara = QTreeWidget()
+        self.yara.setHeaderLabels(["Rule / string", "Offset", "Matched data"])
+        self.yara.header().setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        self.yara.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        self.yara_note = plain_label()
+        yara_tab = QWidget()
+        y_lay = QVBoxLayout(yara_tab)
+        y_lay.setContentsMargins(0, 0, 0, 0)
+        y_lay.addWidget(self.yara_note)
+        y_lay.addWidget(self.yara, 1)
+
         self.tabs = QTabWidget()
+        self.tab_yara = self.tabs.addTab(yara_tab, "YARA")
         self.tab_ghidra = self.tabs.addTab(ghidra_tab, "Ghidra")
         self.tab_imports = self.tabs.addTab(self.imports, "Imports")
         self.tab_strings = self.tabs.addTab(strings_tab, "Strings")
@@ -162,6 +174,28 @@ class CodePanel(QWidget):
                                           "are shown.")
         self.tabs.setTabText(self.tab_ghidra, f"Ghidra ({len(self._decompiled)})"
                              if g.get("ok") else "Ghidra")
+
+        self.yara.clear()
+        y = f.yara or {}
+        matches = [m for m in (y.get("matches") or []) if not m["rule"].startswith("(")]
+        for m in matches:
+            score = (m.get("meta") or {}).get("score")
+            desc = (m.get("meta") or {}).get("description", "")
+            top = QTreeWidgetItem([m["rule"] + (f"  (score {score})" if score is not None
+                                                else ""), "", desc])
+            for s in m.get("strings", []):
+                child = QTreeWidgetItem([s["id"], f"{s['offset']:#x}", s["data"]])
+                child.setFont(2, mono_font())
+                top.addChild(child)
+            self.yara.addTopLevelItem(top)
+            top.setExpanded(True)
+        if not y:
+            self.yara_note.setText("Not scanned with YARA yet.")
+        elif matches:
+            self.yara_note.setText(f"{len(matches)} rule(s) matched.")
+        else:
+            self.yara_note.setText("No YARA rule matched this file.")
+        self.tabs.setTabText(self.tab_yara, f"YARA ({len(matches)})" if matches else "YARA")
 
         self.imports.clear()
         self.imports.addItems(f.imports[:MAX_LIST])

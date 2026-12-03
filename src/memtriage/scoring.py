@@ -532,6 +532,36 @@ def _file_iocs(proc, snap, cfg):
                     "weight_override": int(spec.get("weight", 0))})
 
 
+@rule("yara_match", requires=("yara",))
+def _yara_match(proc, snap, cfg):
+    """One signal per YARA rule that matched any of the process's extracted files.
+    Weight comes from the rule's meta "score" (0-100) when it has one."""
+    by_rule: dict[str, dict] = {}
+    for fa in snap.files_for(proc.pid):
+        for m in ((fa.yara or {}).get("matches") or []):
+            if m["rule"].startswith("("):  # "(scan timed out)" placeholder
+                continue
+            entry = by_rule.setdefault(m["rule"], {"match": m, "files": [], "strings": []})
+            entry["files"].append(_file_label(fa))
+            entry["strings"] += m.get("strings", [])[:5]
+    scale = float(cfg.get("score_scale", 0.4))
+    lo, hi = int(cfg.get("min_weight", 10)), int(cfg.get("max_weight", 40))
+    for name, entry in by_rule.items():
+        meta = entry["match"].get("meta") or {}
+        score = meta.get("score")
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            weight = max(lo, min(hi, round(score * scale)))
+        else:
+            weight = int(cfg.get("default_weight", 30))
+        what = meta.get("description") or ", ".join(entry["match"].get("tags") or []) or ""
+        family = f" [{meta['family']}]" if meta.get("family") else ""
+        yield ((f"YARA rule {name}{family} matched {', '.join(entry['files'][:2])}"
+                + (f": {what}" if what else "")),
+               {"rule": name, "namespace": entry["match"].get("namespace"),
+                "tags": entry["match"].get("tags"), "meta": meta, "files": entry["files"],
+                "strings": entry["strings"][:10], "weight_override": weight})
+
+
 # --- engine ----------------------------------------------------------------------------
 
 @dataclass

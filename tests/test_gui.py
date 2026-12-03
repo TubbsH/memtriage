@@ -410,3 +410,24 @@ def test_export_report(opened, monkeypatch, tmp_path, name, kind):
     opened.export_report()
     data = out.read_bytes()
     assert data.startswith(b"%PDF-") if name.endswith(".pdf") else b"Ranked findings" in data
+
+
+# --- YARA ------------------------------------------------------------------------------
+
+def test_yara_tab_after_rescan(opened, monkeypatch, tmp_path):
+    rules = tmp_path / "rules"
+    rules.mkdir()
+    (rules / "r.yar").write_text('rule Region_MZ { meta: score = 50 strings: $mz = { 4D 5A 90 00 } '
+                                 'condition: $mz at 0 }')
+    monkeypatch.setattr(type(opened), "yara_dirs", lambda self: [str(rules)])
+    opened.rescan_files()
+    assert "YARA rule(s): 1 match(es)" in opened.statusBar().currentMessage()
+    opened.view.select_pid(4242)
+    code = opened.view.detail.code
+    assert code.tabs.tabText(code.tab_yara) == "YARA (1)"
+    top = code.yara.topLevelItem(0)
+    assert top.text(0) == "Region_MZ  (score 50)"
+    assert top.child(0).text(1) == "0x0" and top.child(0).text(2) == "4d 5a 90 00"
+    reasons = [opened.view.detail.signals.topLevelItem(i).text(2)
+               for i in range(opened.view.detail.signals.topLevelItemCount())]
+    assert "yara_match" in reasons

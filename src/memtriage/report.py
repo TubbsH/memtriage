@@ -187,7 +187,8 @@ pre {{ background-color: #f6f7f9; border: 1px solid #e3e7eb; padding: 8px;
 
     # --- per process ----------------------------------------------------------------------
     gone_all = {d["original"] for d in deleted_files(case_root)}
-    iocs: dict[str, set] = {"SHA-256 (extracted files)": set(), "Bitcoin addresses": set(),
+    iocs: dict[str, set] = {"YARA rules matched": set(),
+                            "SHA-256 (extracted files)": set(), "Bitcoin addresses": set(),
                             ".onion addresses": set(), "Outside IP addresses": set(),
                             "Program paths": set()}
     for f in flagged:
@@ -222,6 +223,9 @@ pre {{ background-color: #f6f7f9; border: 1px solid #e3e7eb; padding: 8px;
                 w += f" ({s.evidence['base_weight']}×{s.evidence['multiplier']:g})"
             add(f"<tr><td class='num'><b>{e(w)}</b></td><td>{e(s.reason)}</td>"
                 f"<td class='mono'>{e(s.id)}</td></tr>")
+            if s.id == "yara_match":
+                fam = (s.evidence.get("meta") or {}).get("family")
+                iocs["YARA rules matched"].add(s.evidence["rule"] + (f" ({fam})" if fam else ""))
             if s.id == "file_iocs":
                 label = s.evidence.get("indicator", "")
                 key = ("Bitcoin addresses" if "Bitcoin" in label else

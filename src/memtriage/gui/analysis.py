@@ -65,6 +65,7 @@ class AnalysisRequest:
     config: dict = field(default_factory=dict)
     extract_level: str | None = "high"
     ghidra_dir: Path | None = None
+    yara_dirs: list = field(default_factory=list)
 
 
 def _browse_row(edit: QLineEdit, button_text: str = "Browse…") -> tuple[QWidget, QPushButton]:
@@ -265,7 +266,7 @@ class AnalysisWorker(QObject):
                 extract_level=r.extract_level,
                 on_extract_start=lambda pids: self.extract_started.emit(pids),
                 on_extract=lambda pids, res: self.extract_done.emit(pids, res),
-                ghidra_dir=r.ghidra_dir,
+                ghidra_dir=r.ghidra_dir, yara_dirs=r.yara_dirs,
                 on_ghidra_progress=lambda i, n, f: self.ghidra_progress.emit(i, n, f))
         except Exception as exc:  # noqa: BLE001 (report it; the thread must not die silently)
             self.failed.emit(f"{type(exc).__name__}: {exc}")

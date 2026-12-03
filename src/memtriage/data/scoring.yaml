@@ -263,6 +263,17 @@ rules:
         weight: 10
         regex: 'icacls\s+\S+\s+/grant\s+everyone:f'
 
+  yara_match:
+    enabled: true
+    description: A YARA rule matched an extracted file. Rules come from memtriage's starter
+      set plus any rules folders you add.
+    # A rule's meta "score" (0-100, used by YARA Forge and many public rule sets) is
+    # scaled into a weight; rules without one get default_weight.
+    score_scale: 0.4
+    min_weight: 10
+    max_weight: 40
+    default_weight: 30
+
   # --- Behavior --------------------------------------------------------------------
   suspicious_cmdline:
     enabled: true

@@ -29,10 +29,14 @@ Invoke-Step "bundled Volatility" {
 
 # The Ghidra stage must be in the bundle (PyGhidra + JPype's Java bridge); without them
 # the release would quietly ship without it.
-foreach ($need in @("dist\memtriage\_internal\pyghidra", "dist\memtriage\_internal\org.jpype.jar")) {
+foreach ($need in @("dist\memtriage\_internal\pyghidra", "dist\memtriage\_internal\org.jpype.jar",
+                    "dist\memtriage\_internal\memtriage\data\yara\memtriage_starter.yar")) {
     if (-not (Test-Path $need)) { Write-Error "missing from bundle: $need"; exit 1 }
 }
-Write-Host "bundled Ghidra stage (PyGhidra, JPype)"
+if (-not (Get-ChildItem dist\memtriage\_internal -Filter "yara*.pyd" -ErrorAction SilentlyContinue)) {
+    Write-Error "missing from bundle: the YARA engine (yara*.pyd)"; exit 1
+}
+Write-Host "bundled Ghidra stage (PyGhidra, JPype), YARA engine and starter rules"
 
 $version = python -c "import memtriage; print(memtriage.__version__)"
 $zip = "dist\memtriage-$version-windows-x64.zip"

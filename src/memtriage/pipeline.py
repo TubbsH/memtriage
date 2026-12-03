@@ -97,6 +97,7 @@ class LoadedCase:
 class FileAnalysisResult:
     files: int = 0
     ghidra: object | None = None  # memtriage.ghidra.GhidraRun when Ghidra ran
+    yara: object | None = None    # memtriage.yarascan.RuleSet that was used
 
 
 @dataclass
@@ -122,6 +123,9 @@ def load_case(root: Path, config: dict | None = None) -> LoadedCase:
     plugin_ok = {p["key"]: p["ok"] for p in manifest.get("plugins", [])}
     if manifest.get("file_analysis"):
         plugin_ok["fileanalysis"] = bool(manifest["file_analysis"].get("ok"))
+        yara_entry = manifest["file_analysis"].get("yara")
+        if yara_entry is not None:
+            plugin_ok["yara"] = bool(yara_entry.get("ok"))
     snap = build_snapshot(case.root, plugin_ok=plugin_ok)
     case.write_json("snapshot.json", snap.to_dict())
     scores = score_snapshot(snap, config)
@@ -131,6 +135,7 @@ def load_case(root: Path, config: dict | None = None) -> LoadedCase:
 
 def analyze_files(case_root: Path, pids: Sequence[int] | None = None,
                   ghidra_dir: Path | None = None, config: dict | None = None,
+                  yara_dirs: Sequence[str | Path] | None = None,
                   cancel: threading.Event | None = None,
                   on_ghidra_progress: Callable[[int, int, str], None] | None = None
                   ) -> FileAnalysisResult:
@@ -140,10 +145,17 @@ def analyze_files(case_root: Path, pids: Sequence[int] | None = None,
 
     case = Case(Path(case_root))
     config = config or load_config()
+    from memtriage.yarascan import load_rules
+
     snapshot = build_snapshot(case.root, plugin_ok={})
-    done = analyze_case_files(case.root, snapshot, pids)
-    result = FileAnalysisResult(files=len(done))
-    entry = {"ok": True, "files": len(done), "pids": list(pids) if pids is not None else None}
+    ruleset = load_rules(list(yara_dirs or []))
+    done = analyze_case_files(case.root, snapshot, pids, ruleset=ruleset)
+    result = FileAnalysisResult(files=len(done), yara=ruleset)
+    entry = {"ok": True, "files": len(done), "pids": list(pids) if pids is not None else None,
+             "yara": {"ok": ruleset.rules is not None, "rules": ruleset.count,
+                      "rule_files": ruleset.files, "errors": ruleset.errors,
+                      "fingerprint": ruleset.fingerprint,
+                      "dirs": [str(d) for d in (yara_dirs or [])]}}
     if ghidra_dir is not None and done and not (cancel is not None and cancel.is_set()):
         from memtriage.ghidra import notable_apis, run_ghidra
         snapshot = build_snapshot(case.root, plugin_ok={})  # now with the analyses
@@ -177,6 +189,7 @@ def run_analysis(
     on_extract_start: Callable[[list[int]], None] | None = None,
     ghidra_dir: Path | None = None,
     on_ghidra_progress: Callable[[int, int, str], None] | None = None,
+    yara_dirs: Sequence[str | Path] | None = None,
 ) -> AnalysisOutcome:
     """Run every plugin over ``image`` into ``case_root``, then parse and score.
 
@@ -234,6 +247,6 @@ def run_analysis(
             # Static facts for every extracted file (fast); Ghidra only when asked.
             outcome.file_analysis = analyze_files(
                 case.root, None, ghidra_dir=ghidra_dir, config=config, cancel=cancel,
-                on_ghidra_progress=on_ghidra_progress)
+                on_ghidra_progress=on_ghidra_progress, yara_dirs=yara_dirs)
             outcome.loaded = load_case(case.root, config)
     return outcome

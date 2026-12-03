@@ -39,6 +39,7 @@ class FileAnalysis:
     imports: list[str] = field(default_factory=list)   # "kernel32.dll!CreateFileW"
     strings: list[str] = field(default_factory=list)
     ghidra: dict | None = None
+    yara: dict | None = None   # {"fingerprint": rules hash, "matches": [...]}
     analyzed_at: str | None = None
 
     @property
@@ -129,10 +130,13 @@ def load_all(case_root: Path) -> list[FileAnalysis]:
     return out
 
 
-def analyze_case_files(case_root: Path, snapshot, pids=None) -> list[FileAnalysis]:
+def analyze_case_files(case_root: Path, snapshot, pids=None, ruleset=None
+                       ) -> list[FileAnalysis]:
     """Analyze every extracted file (executables and regions) of ``pids`` (default: all
-    processes with extracted files) and save the results. Returns what was analyzed."""
+    processes with extracted files), YARA-scan it with ``ruleset`` if given, and save the
+    results. Returns what was analyzed."""
     from memtriage.quarantine import extracted_files
+    from memtriage.yarascan import scan
     done = []
     for pid in (pids if pids is not None else sorted(snapshot.processes)):
         exe_files = {e.dump_file for e in snapshot.executables_for(pid)}
@@ -142,6 +146,8 @@ def analyze_case_files(case_root: Path, snapshot, pids=None) -> list[FileAnalysi
                 continue
             kind = "executable" if rel in exe_files else "region"
             fa = analyze_bytes(data, rel, pid, process, kind)
+            if ruleset is not None and ruleset.rules is not None:
+                fa.yara = {"fingerprint": ruleset.fingerprint, "matches": scan(ruleset, data, rel)}
             previous = analysis_path(case_root, rel)
             if previous.exists():  # keep earlier Ghidra results for the same bytes
                 try:

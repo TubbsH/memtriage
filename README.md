@@ -108,6 +108,7 @@ memtriage score case/ --config my.yaml    # re-score with your own weights (no V
 memtriage parse case/                     # re-parse saved plugin output
 memtriage extract case/ --pid 4242       # extract more process executables from the image
 memtriage files case/ --ghidra            # analyze extracted files; --ghidra adds Ghidra
+memtriage files case/ --yara D:\rules      # re-scan with your own YARA rules too
 memtriage quarantine case/                # defang extracted files of high+ processes
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
 memtriage restore case/ --all             # turn quarantined files back into raw files
@@ -161,6 +162,7 @@ silently treated as clean.
 | `suspicious_port` | 25 | Listens on or connects to Tor or Metasploit default ports |
 | `file_capabilities` | 10-25 each | Extracted code imports (or names, for run-time loading) APIs that inject code, encrypt files, steal credentials, log keys, install services or download files |
 | `file_iocs` | 10-20 each | Extracted code contains a Bitcoin address (checksum-verified), a `.onion` address, shadow-copy deletion, ransom-note text, ... |
+| `yara_match` | 10-40 each | A YARA rule matched an extracted file (weight from the rule's `score`) |
 
 **Sensitive processes.** Injection, hollowing, hidden DLLs, masquerading or an outside
 connection in `lsass`, `lsaiso`, `csrss`, `winlogon`, `wininit`, `services` or `smss` counts
@@ -199,6 +201,34 @@ Bitcoin addresses (checksum-verified) and the shadow-copy deletion command, whic
 both `@WanaDecryptor@` processes to 100 and the dropper to 95.
 
 ![The Code tab: WannaCry's service-installation function, found through its CreateServiceA call and decompiled by Ghidra](docs/ghidra.png)
+
+## YARA
+
+Every extracted file (executables and injected regions, quarantined ones decoded in
+memory) is scanned with YARA during file analysis. Each matching rule becomes a scored
+signal (`yara_match`), weighted by the rule's meta `score` (0-100) when it has one, and
+the app's **Code → YARA** tab shows exactly which strings matched and where.
+
+memtriage ships a small starter set
+([`memtriage_starter.yar`](src/memtriage/data/yara/memtriage_starter.yar): WannaCry,
+Mimikatz, reflective DLL loaders, embedded Tor). For real coverage, add a community rule
+set as a folder, for example [YARA Forge](https://yarahq.github.io/), which packages
+hundreds of maintained public rule sources:
+
+```
+memtriage analyze image.raw -o case/ --yara D:\rules\yara-forge
+memtriage files case/ --yara D:\rules\yara-forge        # re-scan an existing case
+```
+
+In the app, set the folder once under **Tools → YARA rules folder…**; it offers to re-scan
+the open case. Folders are searched recursively for `.yar`/`.yara`; a rule file that fails
+to compile is reported and skipped rather than disabling the rest, and the common
+`filename`/`filepath`/`extension` external variables are defined for rule sets that use
+them. `MEMTRIAGE_YARA_RULES` (folders separated by `;`) works too.
+
+On the WannaCry image, the starter rules identify all three WannaCry binaries (the dropper
+matches 19 strings, including the zip password `WNcry@2ol7`) and flag the renamed Tor
+client; on MemLabs Lab 1 they match nothing.
 
 ## Tested on real images
 

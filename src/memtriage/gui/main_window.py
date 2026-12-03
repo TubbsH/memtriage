@@ -195,6 +195,9 @@ class MainWindow(QMainWindow):
         self._action(tools, "Analyze critical and high processes with &Ghidra…",
                      lambda: self.ghidra_pids(self._pids_at_least("high")), needs_case=True)
         self._action(tools, "Ghidra &folder…", self.choose_ghidra_dir)
+        self._action(tools, "&YARA rules folder…", self.choose_yara_dir)
+        self._action(tools, "&Re-scan extracted files (imports, strings, YARA)",
+                     self.rescan_files, needs_case=True)
 
         view = self.menuBar().addMenu("&View")
         self._action(view, "&Find…", self.view.focus_search, "Ctrl+F", needs_case=True)
@@ -283,6 +286,7 @@ class MainWindow(QMainWindow):
         if dialog.exec() != AnalyzeDialog.DialogCode.Accepted or dialog.request() is None:
             return
         request = dialog.request()
+        request.yara_dirs = self.yara_dirs()
         self.config_path = request.config_path
         progress = ProgressDialog(request, self)
         progress.exec()
@@ -425,12 +429,12 @@ class MainWindow(QMainWindow):
         quarantine for what was extracted."""
         if not self.case or not pids:
             return
-        root, config = self.case.root, self.case.config
+        root, config, yara_dirs = self.case.root, self.case.config, self.yara_dirs()
 
         def work(cancel):
             res = extract_executables(root, pids, cancel=cancel)
-            if res.ok and not cancel.is_set():
-                analyze_files(root, pids, config=config)  # imports and strings (fast)
+            if res.ok and not cancel.is_set():  # imports, strings, YARA (fast)
+                analyze_files(root, pids, config=config, yara_dirs=yara_dirs)
             return res
 
         result = run_with_progress(
@@ -549,6 +553,52 @@ class MainWindow(QMainWindow):
         if self.case:
             self.reload_case()
 
+    def yara_dirs(self) -> list[str]:
+        folder = self.settings.value("yara_dir") or ""
+        return [folder] if folder and Path(folder).exists() else []
+
+    def choose_yara_dir(self):
+        path = QFileDialog.getExistingDirectory(
+            self, "Folder of YARA rules (.yar / .yara, searched recursively)",
+            self.settings.value("yara_dir") or "")
+        if not path:
+            return
+        from memtriage.yarascan import load_rules
+        ruleset = load_rules([path], include_bundled=False)
+        if ruleset.rules is None:
+            QMessageBox.warning(self, "YARA rules", f"No usable rules in {path}." + (
+                f"\n\n{len(ruleset.errors)} file(s) failed to compile." if ruleset.errors
+                else ""))
+            return
+        self.settings.setValue("yara_dir", path)
+        skipped = (f"\n{len(ruleset.errors)} file(s) failed to compile and will be skipped."
+                   if ruleset.errors else "")
+        msg = (f"Using {ruleset.count} rule(s) from {len(ruleset.files)} file(s) in\n{path}, "
+               f"plus memtriage's starter rules.{skipped}")
+        if self.case:
+            answer = QMessageBox.question(self, "YARA rules", msg + "\n\nRe-scan this case's "
+                                          "extracted files now?")
+            if answer == QMessageBox.StandardButton.Yes:
+                self.rescan_files()
+        else:
+            QMessageBox.information(self, "YARA rules", msg)
+
+    def rescan_files(self):
+        """Imports, strings and YARA for every extracted file (fast; no Ghidra)."""
+        if not self.case:
+            return
+        root, config, dirs = self.case.root, self.case.config, self.yara_dirs()
+        outcome = run_with_progress(
+            self, "Re-scan", "Reading imports and strings and running YARA on the "
+            "extracted files…",
+            lambda cancel: analyze_files(root, None, config=config, yara_dirs=dirs))
+        self.reload_case()
+        if outcome is not None and outcome.yara is not None:
+            hits = sum(len((f.yara or {}).get("matches") or []) for f in self.case.snapshot.files)
+            self.statusBar().showMessage(
+                f"Scanned {outcome.files} file(s) with {outcome.yara.count} YARA rule(s): "
+                f"{hits} match(es).")
+
     def ghidra_pids(self, pids: list[int]):
         """Run Ghidra on the extracted files of ``pids`` in the background."""
         if not self.case or not pids:
@@ -569,7 +619,7 @@ class MainWindow(QMainWindow):
             self, "Ghidra", "Ghidra is analyzing the extracted files. This can take a minute "
             "or more per program…",
             lambda cancel: analyze_files(root, pids, ghidra_dir=ghidra, config=config,
-                                         cancel=cancel))
+                                         cancel=cancel, yara_dirs=self.yara_dirs()))
         self.reload_case()
         run = outcome.ghidra if outcome else None
         if run is None:
