@@ -183,7 +183,7 @@ def lookup_case(case_root: Path, snapshot, keys: dict[str, str], pids=None,
         if key_ not in cache:
             done += 1
             if on_progress:
-                on_progress(done, distinct, f"{provider} {value[:16]}…")
+                on_progress(done, distinct, f"{provider} {value[:16]}...")
             try:
                 if provider == "virustotal":
                     wait = vt_delay - (time.monotonic() - last_vt)

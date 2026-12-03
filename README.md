@@ -421,9 +421,10 @@ fingerprints to:
 
 Why the imphash matters: a program dumped from memory almost never has the same SHA-256 as
 the file on disk, because Windows rearranges it when it loads it. On the WannaCry image the
-dropper's file hash is `ed01ebfb…` but its memory dump hashes to `33e3fd8b…`, which no
-service has. Its import table survives loading, so the imphash can still match known
-samples of the family. memtriage only counts an imphash match when most matching samples
+dropper's file hash is `ed01ebfb…` but its memory dump hashes to `33e3fd8b…`. A dump only
+has a reputation if someone uploaded that same dump (true for a well-known public image,
+rare in a real case). Its import table survives loading, so the imphash can still match
+known samples of the family. memtriage only counts an imphash match when most matching samples
 share one family and the imphash isn't a generic one (every .NET program has the same
 imphash), because a common import table proves nothing.
 
@@ -447,6 +448,14 @@ fingerprint is sent once. A rejected key or rate limit stops that service only. 
 are saved with each file's analysis, shown in **Code → Reputation** and the case report,
 and scored by the `reputation` rule. Never running lookups doesn't count as missing
 evidence; a lookup run that failed does (*not checked*).
+
+On the WannaCry image (live run, both services): VirusTotal knew all four malware dumps,
+since this public image has been analyzed before. The decryptors are flagged by 59-63 of
+75-76 engines, the dropper by 66/76, and the renamed Tor client by only 3/76, so it gets
+the low weight (15). The imphash lookup tied both decryptors (6 samples, all WannaCry) and the
+dropper (28 of 30 samples WannaCry) to the family even without an exact-hash hit. The
+injected regions of svchost and other processes came back with 0 detections and added
+nothing, and MalwareBazaar had none of the dumps by exact hash, as expected.
 
 ## Tested on real images
 
