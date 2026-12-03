@@ -134,6 +134,9 @@ Both only touch files in your case folder, never the original computer.
 - Quarantine what you keep; delete what you no longer need.
 - Never run a file from a case folder.
 
+Why a case folder full of malware doesn't infect the computer you analyze on, and where
+the real risks are: [Is a case folder safe?](#is-a-case-folder-safe)
+
 ### A good first exercise
 
 1. Analyze MemLabs Lab 1 and notice how quiet it is.
@@ -197,6 +200,52 @@ memtriage-gui                 # from source; or: memtriage gui [CASE_FOLDER]
 
 Text from the memory image is always shown as plain text: malware controls its own name
 and command line, so nothing from the image is ever interpreted as markup.
+
+## Is a case folder safe?
+
+A file can only harm a computer when something **runs** it. Everything in a case folder
+is stored bytes, and memtriage only ever reads them.
+
+| In the case folder | What it is | Can it run? |
+|---|---|---|
+| `manifest.json`, `raw/*.json`, `snapshot.json`, `findings.json`, `analysis/*.json` | Text: Volatility's output, parsed results, scores, lookup results | No |
+| `dumps/*.dmp` | Programs and injected code copied out of the memory image | Not by itself (see below) |
+| `quarantine/*.mtq` | The same dumps, scrambled | No |
+| The memory image | A snapshot of another computer's RAM | No, it's data |
+
+**Why the dumps stay inert**
+
+- **The `.dmp` extension.** Windows only runs files with program extensions such as
+  `.exe`. Double-clicking a `.dmp` opens a viewer or asks which app to use; it never
+  executes it.
+- **memtriage never executes what it extracts.** Volatility parses the image as data.
+  Imports, strings and YARA read the bytes like a document. Ghidra translates the machine
+  code into readable C without running it (static analysis). Fingerprint lookups send only
+  hashes.
+- **Quarantine goes further.** It scrambles every byte with a random key, so the file is
+  no longer a valid program at all, and antivirus can't recognize (and delete) your
+  evidence.
+
+**Where the real risks are**
+
+1. **Renaming a dump to `.exe` and running it.** Some dumps are broken by the trip through
+   memory, but many still work: the WannaCry dumps could really encrypt your files. This
+   is the main danger, and why memtriage offers quarantine and delete.
+2. **An antivirus exclusion.** If you exclude your case folders so antivirus doesn't
+   delete the evidence, it also won't stop you if you run something from there.
+3. **A file built to attack the analysis tools.** A malicious file could in theory exploit
+   a bug in code that reads it (pefile, YARA, Ghidra, Volatility). This is rare, but it is
+   why professionals analyze unknown malware inside a virtual machine.
+4. **Text aimed at whatever displays it.** Malware controls its own name, command line and
+   strings. memtriage defuses that: the app shows image text only as plain text, the HTML
+   report escapes everything and blocks scripts (`Content-Security-Policy: default-src
+   'none'`), and the CSV and timeline exports neutralize spreadsheet formulas.
+
+memtriage also never touches the computer the image came from: it only works on the image
+file and the case folder.
+
+**Habits:** don't rename or run anything from `dumps/`; quarantine or delete dumps when
+you're done; analyze unknown malware in a virtual machine.
 
 ## Quarantine: read, report, then you decide
 
