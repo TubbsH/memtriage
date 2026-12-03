@@ -68,6 +68,29 @@ def _file_status(case_root: Path, rel: str, gone: set[str]) -> str:
     return "not on disk"
 
 
+def _reputation(fa) -> str:
+    """One short line per lookup service that answered (opt-in fingerprint lookups)."""
+    lk = fa.lookups or {}
+    out = []
+    vt = lk.get("virustotal") or {}
+    if vt.get("found"):
+        out.append(f"VirusTotal {vt.get('malicious', 0)}/{vt.get('engines', '?')}"
+                   + (f" {vt['label']}" if vt.get("label") else ""))
+    elif "found" in vt:
+        out.append("VirusTotal: unknown")
+    mb = lk.get("malwarebazaar") or {}
+    if mb.get("found"):
+        out.append(f"MalwareBazaar: {mb.get('signature') or 'known sample'}")
+    elif "found" in mb:
+        out.append("MalwareBazaar: unknown")
+    imp = lk.get("malwarebazaar_imphash") or {}
+    if imp.get("found"):
+        fams = ", ".join(f"{k} ×{v}" for k, v in (imp.get("signatures") or {}).items())
+        out.append(f"imphash: {imp.get('samples')} known sample(s)"
+                   + (f" ({fams})" if fams else ""))
+    return "; ".join(out) or "not looked up"
+
+
 def _kv_table(rows: list[tuple[str, str]], mono: set[str] = frozenset()) -> str:
     out = ['<table class="kv" cellspacing="0" cellpadding="4">']
     for k, v in rows:
@@ -258,12 +281,14 @@ pre {{ background-color: #f6f7f9; border: 1px solid #e3e7eb; padding: 8px;
         if files:
             add("<h3>Extracted files</h3><table cellspacing='0' cellpadding='4'><tr>"
                 "<th>File</th><th>Kind</th><th class='num'>Size</th><th>SHA-256</th>"
-                "<th>Status</th></tr>")
+                "<th>Reputation</th><th>Status</th></tr>")
             for fa in files:
                 iocs["SHA-256 (extracted files)"].add(fa.sha256)
                 add(f"<tr><td class='mono wrap'>{e(fa.file.rsplit('/', 1)[-1])}</td>"
                     f"<td>{e(fa.kind)}</td><td class='num'>{fa.size:,}</td>"
-                    f"<td class='mono wrap'>{e(fa.sha256)}</td>"
+                    f"<td class='mono wrap'>{e(fa.sha256)}"
+                    + (f"<br>imphash {e(fa.imphash)}" if fa.imphash else "") + "</td>"
+                    f"<td>{e(_reputation(fa))}</td>"
                     f"<td>{e(_file_status(case_root, fa.file, gone))}</td></tr>")
             add("</table>")
 

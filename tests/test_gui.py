@@ -461,3 +461,47 @@ def test_findings_csv_neutralizes_formulas(window, case_root, monkeypatch, tmp_p
     window.export_csv()
     assert "'=HYPERLINK(1)" in out.read_text(encoding="utf-8")
     assert ",=HYPERLINK" not in out.read_text(encoding="utf-8")
+
+
+# --- fingerprint lookups ---------------------------------------------------------------
+
+def test_lookup_flow(opened, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from test_lookup import FakeIntel
+
+    from memtriage import lookup
+
+    opened.rescan_files()
+    monkeypatch.delenv("VT_API_KEY", raising=False)
+    monkeypatch.delenv("MALWAREBAZAAR_API_KEY", raising=False)
+    monkeypatch.delenv("ABUSECH_API_KEY", raising=False)
+    # no keys yet: the key dialog opens; cancelling it sends nothing
+    monkeypatch.setattr(type(opened), "edit_lookup_keys", lambda self: False)
+    intel = FakeIntel()
+    monkeypatch.setattr(lookup, "http_transport", intel)
+    opened.lookup_pids([4242])
+    assert not intel.calls
+
+    opened.settings.setValue("lookup_key_malwarebazaar", "mb-test")
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: asked.append(a[2])
+                        or QMessageBox.StandardButton.No)
+    opened.lookup_pids([4242])
+    assert "No file contents are sent" in asked[0] and "MalwareBazaar" in asked[0]
+    assert not intel.calls                                      # declined
+
+    exe = opened.case.snapshot.files_for(4242)[0]
+    intel.mb = {exe.sha256}
+    yes(monkeypatch)
+    opened.lookup_pids([4242])
+    assert intel.calls and "1 of" in opened.statusBar().currentMessage()
+    opened.view.select_pid(4242)
+    code = opened.view.detail.code
+    idx = next(i for i in range(code.file_box.count())
+               if exe.file.rsplit("/", 1)[-1] in code.file_box.itemText(i))
+    code.file_box.setCurrentIndex(idx)
+    assert code.tabs.tabText(code.tab_reputation) == "Reputation (known)"
+    assert "known malware sample, signature WannaCry" in code.reputation.toPlainText()
+    reasons = [opened.view.detail.signals.topLevelItem(i).text(2)
+               for i in range(opened.view.detail.signals.topLevelItemCount())]
+    assert "reputation" in reasons

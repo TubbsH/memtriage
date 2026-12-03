@@ -126,6 +126,8 @@ def load_case(root: Path, config: dict | None = None) -> LoadedCase:
         yara_entry = manifest["file_analysis"].get("yara")
         if yara_entry is not None:
             plugin_ok["yara"] = bool(yara_entry.get("ok"))
+    if manifest.get("lookups"):
+        plugin_ok["lookups"] = bool(manifest["lookups"].get("ok"))
     snap = build_snapshot(case.root, plugin_ok=plugin_ok)
     case.write_json("snapshot.json", snap.to_dict())
     scores = score_snapshot(snap, config)
@@ -171,6 +173,40 @@ def analyze_files(case_root: Path, pids: Sequence[int] | None = None,
     manifest.setdefault("file_analysis_history", []).append(entry)
     case.write_manifest(manifest)
     return result
+
+
+def lookup_files(case_root: Path, keys: dict[str, str], pids: Sequence[int] | None = None,
+                 cancel: threading.Event | None = None,
+                 on_progress: Callable[[int, int, str], None] | None = None,
+                 transport=None, vt_delay: float | None = None):
+    """Look up the fingerprints of extracted files (opt-in; needs API keys) and record the
+    run in the manifest. Returns a memtriage.lookup.LookupRun."""
+    from memtriage import lookup
+
+    if not keys:
+        raise ValueError("no API keys: set VT_API_KEY and/or MALWAREBAZAAR_API_KEY")
+    case = Case(Path(case_root))
+    snapshot = build_snapshot(case.root, plugin_ok={})
+    kwargs = {}
+    if transport is not None:
+        kwargs["transport"] = transport
+    if vt_delay is not None:
+        kwargs["vt_delay"] = vt_delay
+    run = lookup.lookup_case(case.root, snapshot, keys,
+                             set(pids) if pids is not None else None,
+                             cancel=cancel, on_progress=on_progress, **kwargs)
+    entry = {"ok": run.queried > 0 and not run.cancelled, "providers": sorted(keys),
+             "files": run.files, "queried": run.queried, "stopped": run.stopped,
+             "errors": run.errors[:20], "cancelled": run.cancelled,
+             "pids": list(pids) if pids is not None else None}
+    manifest = case.read_manifest()
+    previous = manifest.get("lookups") or {}
+    if previous.get("ok") and not entry["ok"]:
+        entry["ok"] = True  # earlier lookups still stand
+    manifest["lookups"] = entry
+    manifest.setdefault("lookups_history", []).append(entry)
+    case.write_manifest(manifest)
+    return run
 
 
 def run_analysis(

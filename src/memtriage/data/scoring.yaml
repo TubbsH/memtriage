@@ -274,6 +274,24 @@ rules:
     max_weight: 40
     default_weight: 30
 
+  reputation:
+    enabled: true
+    description: A threat-intelligence service already knows an extracted file's
+      fingerprint (opt-in lookups; only hashes are sent, never files).
+    # VirusTotal: weight by how many antivirus engines call the exact file malicious.
+    vt_malicious_min: 5     # at or above: vt_weight
+    vt_weight: 40
+    vt_low_weight: 15       # 1 to vt_malicious_min - 1 engines
+    # MalwareBazaar holds only malware, so an exact SHA-256 hit is strong evidence.
+    mb_hash_weight: 40
+    # Import-hash match: the program imports exactly what known samples import. Strong for
+    # unusual import tables, meaningless for common ones, so it only counts when most
+    # matching samples share one family and the imphash isn't a generic one.
+    mb_imphash_weight: 25
+    imphash_family_share: 0.5
+    generic_imphashes:
+      - f34d5f2d4577ed6d9ceec516c1f5a744   # every .NET executable (only imports mscoree)
+
   # --- Handles, services, autostart --------------------------------------------------
   known_mutex:
     enabled: true

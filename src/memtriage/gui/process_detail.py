@@ -70,6 +70,7 @@ class ProcessDetail(QWidget):
     restore_requested = Signal(int)
     extract_requested = Signal(int)
     ghidra_requested = Signal(int)
+    lookup_requested = Signal(int)
     delete_requested = Signal(int)
 
     def __init__(self, parent=None):
@@ -204,6 +205,7 @@ class ProcessDetail(QWidget):
         self.tab_children = self.tabs.addTab(self.children, "Children")
         self.code = CodePanel()
         self.code.ghidra_requested.connect(lambda: self.ghidra_requested.emit(self._pid))
+        self.code.lookup_requested.connect(lambda: self.lookup_requested.emit(self._pid))
         self.tab_code = self.tabs.addTab(self.code, "Code")
 
         self.empty = plain_label("Select a process to see why it was flagged.")

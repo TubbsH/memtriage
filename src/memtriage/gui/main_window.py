@@ -135,6 +135,7 @@ class MainWindow(QMainWindow):
         self.view.detail.restore_requested.connect(lambda pid: self.restore_pids([pid]))
         self.view.detail.extract_requested.connect(lambda pid: self.extract_pids([pid]))
         self.view.detail.ghidra_requested.connect(lambda pid: self.ghidra_pids([pid]))
+        self.view.detail.lookup_requested.connect(lambda pid: self.lookup_pids([pid]))
         self.view.detail.delete_requested.connect(lambda pid: self.delete_pids([pid]))
         self.view.detail.ghidra_available = self.ghidra_dir() is not None
         self.stack = QStackedWidget()
@@ -197,7 +198,11 @@ class MainWindow(QMainWindow):
         tools = self.menuBar().addMenu("&Tools")
         self._action(tools, "Analyze critical and high processes with &Ghidra…",
                      lambda: self.ghidra_pids(self._pids_at_least("high")), needs_case=True)
+        self._action(tools, "&Look up fingerprints of critical and high processes…",
+                     lambda: self.lookup_pids(self._pids_at_least("high")), needs_case=True)
+        tools.addSeparator()
         self._action(tools, "Ghidra &folder…", self.choose_ghidra_dir)
+        self._action(tools, "Fingerprint lookup &keys…", self.edit_lookup_keys)
         self._action(tools, "&YARA rules folder…", self.choose_yara_dir)
         self._action(tools, "&Re-scan extracted files (imports, strings, YARA)",
                      self.rescan_files, needs_case=True)
@@ -633,6 +638,106 @@ class MainWindow(QMainWindow):
             failed = f" ({len(run.failed)} failed)" if run.failed else ""
             self.statusBar().showMessage(f"Ghidra analyzed {run.files} file(s) in "
                                          f"{run.seconds:.0f}s{failed}. See the Code tab.")
+
+    # --- fingerprint lookups (opt-in) ------------------------------------------------------
+    def lookup_keys(self) -> dict[str, str]:
+        """Environment variables win; otherwise the keys saved in the app's settings."""
+        from memtriage.lookup import keys_from_env
+        keys = {}
+        for provider in ("virustotal", "malwarebazaar"):
+            saved = self.settings.value(f"lookup_key_{provider}") or ""
+            if saved:
+                keys[provider] = str(saved)
+        return {**keys, **keys_from_env()}
+
+    def edit_lookup_keys(self) -> bool:
+        from PySide6.QtWidgets import QDialog, QDialogButtonBox, QFormLayout, QLineEdit
+
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Fingerprint lookup keys")
+        form = QFormLayout(dialog)
+        form.addRow(plain_label(
+            "Free API keys let memtriage ask whether a threat-intelligence service already "
+            "knows an extracted file. Only fingerprints (SHA-256 and import hash) are sent, "
+            "never the files, and only when you ask.\n\n"
+            "VirusTotal: sign up at virustotal.com, then your profile → API key.\n"
+            "MalwareBazaar: sign in at auth.abuse.ch, then Optional → Auth-Key.\n\n"
+            "Keys are saved in your Windows user settings. The VT_API_KEY and "
+            "MALWAREBAZAAR_API_KEY environment variables take precedence."))
+        fields = {}
+        for provider, label in (("virustotal", "VirusTotal API key"),
+                                ("malwarebazaar", "MalwareBazaar Auth-Key")):
+            edit = QLineEdit(str(self.settings.value(f"lookup_key_{provider}") or ""))
+            edit.setEchoMode(QLineEdit.EchoMode.Password)
+            edit.setClearButtonEnabled(True)
+            fields[provider] = edit
+            form.addRow(label, edit)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save
+                                   | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        form.addRow(buttons)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return False
+        for provider, edit in fields.items():
+            value = edit.text().strip()
+            if value:
+                self.settings.setValue(f"lookup_key_{provider}", value)
+            else:
+                self.settings.remove(f"lookup_key_{provider}")
+        return True
+
+    def lookup_pids(self, pids: list[int], confirm: bool = True):
+        """Send the fingerprints of ``pids``' extracted files to the lookup services."""
+        if not self.case or not pids:
+            return
+        files = [f for p in pids for f in self.case.snapshot.files_for(p)]
+        if not files:
+            QMessageBox.information(self, "Fingerprint lookup", "There are no analyzed "
+                                    "extracted files for these processes yet. Extract their "
+                                    "executables first.")
+            return
+        keys = self.lookup_keys()
+        if not keys:
+            if not self.edit_lookup_keys():
+                return
+            keys = self.lookup_keys()
+            if not keys:
+                return
+        names = {"virustotal": "VirusTotal", "malwarebazaar": "MalwareBazaar"}
+        hashes = {f.sha256 for f in files}
+        imphashes = {f.imphash for f in files if f.imphash} if "malwarebazaar" in keys else set()
+        what = f"{len(hashes)} SHA-256 fingerprint(s)" + (
+            f" and {len(imphashes)} import hash(es)" if imphashes else "")
+        slow = (" VirusTotal's free tier allows 4 lookups a minute, so this takes about "
+                f"{(len(hashes) - 1) * 15 // 60 + 1} minute(s)."
+                if "virustotal" in keys and len(hashes) > 4 else "")
+        if confirm and QMessageBox.question(
+                self, "Fingerprint lookup",
+                f"Send {what} from {len(files)} extracted file(s) to "
+                f"{' and '.join(names[k] for k in sorted(keys))}?\n\n"
+                f"No file contents are sent. The services will see the hashes and your IP "
+                f"address.{slow}") != QMessageBox.StandardButton.Yes:
+            return
+        from memtriage.pipeline import lookup_files
+
+        root = self.case.root
+        run = run_with_progress(
+            self, "Fingerprint lookup", f"Looking up {what}…",
+            lambda cancel: lookup_files(root, keys, pids, cancel=cancel))
+        self.reload_case()
+        if run is None:
+            return
+        if run.stopped:
+            QMessageBox.warning(self, "Fingerprint lookup", "\n".join(
+                f"{names.get(k, k)}: {v}" for k, v in run.stopped.items()))
+        known = sum(1 for p in pids for f in self.case.snapshot.files_for(p)
+                    if any(((f.lookups or {}).get(k) or {}).get("found")
+                           for k in ("virustotal", "malwarebazaar", "malwarebazaar_imphash")))
+        errs = f", {len(run.errors)} error(s)" if run.errors else ""
+        self.statusBar().showMessage(f"Sent {run.queried} lookup(s): {known} of {len(files)} "
+                                     f"file(s) known to a service{errs}. See Code → "
+                                     f"Reputation.")
 
     def close_case(self):
         self.case = None

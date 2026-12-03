@@ -29,8 +29,53 @@ from memtriage.gui.theme import mono_font, plain_label
 MAX_LIST = 5000
 
 
+def reputation_text(f) -> str:
+    """Plain-text summary of a file's fingerprint lookups (empty if never looked up)."""
+    lk = f.lookups or {}
+    lines = []
+    vt = lk.get("virustotal")
+    if vt is not None:
+        if vt.get("found"):
+            label = f", label {vt['label']}" if vt.get("label") else ""
+            lines.append(f"VirusTotal: {vt.get('malicious', 0)} of {vt.get('engines', '?')} "
+                         f"engines flag this exact file as malicious{label}.")
+        elif "found" in vt:
+            lines.append("VirusTotal: this exact file has never been uploaded. Normal for a "
+                         "program dumped from memory (its bytes differ from the file on disk).")
+        else:
+            lines.append(f"VirusTotal: lookup failed ({vt.get('error')}).")
+        if vt.get("link"):
+            lines.append(f"  {vt['link']}")
+    mb = lk.get("malwarebazaar")
+    if mb is not None:
+        if mb.get("found"):
+            tags = f", tags {', '.join(mb['tags'])}" if mb.get("tags") else ""
+            lines.append(f"MalwareBazaar: known malware sample, signature "
+                         f"{mb.get('signature') or 'none'}{tags}, first seen "
+                         f"{mb.get('first_seen') or '?'}.")
+            lines.append(f"  {mb.get('link')}")
+        elif "found" in mb:
+            lines.append("MalwareBazaar: this exact file is not a known sample.")
+        else:
+            lines.append(f"MalwareBazaar: lookup failed ({mb.get('error')}).")
+    imp = lk.get("malwarebazaar_imphash")
+    if imp is not None:
+        if imp.get("found"):
+            fams = ", ".join(f"{k} ({v})" for k, v in (imp.get("signatures") or {}).items())
+            lines.append(f"Import hash {f.imphash}: shared by {imp.get('samples')} known "
+                         f"malware sample(s)" + (f": {fams}." if fams else "."))
+            lines.append(f"  {imp.get('link')}")
+        elif "found" in imp:
+            lines.append(f"Import hash {f.imphash}: no known malware sample imports the same "
+                         "functions.")
+    if lines and lk.get("at"):
+        lines.append(f"\nLooked up {lk['at']}. Only fingerprints were sent, never the file.")
+    return "\n".join(lines)
+
+
 class CodePanel(QWidget):
     ghidra_requested = Signal()
+    lookup_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -42,8 +87,14 @@ class CodePanel(QWidget):
         self.ghidra_btn.setToolTip("Find which functions call notable APIs and decompile them "
                                    "(about 10-60 s per program).")
         self.ghidra_btn.clicked.connect(self.ghidra_requested.emit)
+        self.lookup_btn = QPushButton("Look up fingerprints")
+        self.lookup_btn.setToolTip("Ask VirusTotal / MalwareBazaar whether they know these "
+                                   "files. Sends only hashes, never the files. Needs free "
+                                   "API keys (Tools → Fingerprint lookup keys).")
+        self.lookup_btn.clicked.connect(self.lookup_requested.emit)
         top = QHBoxLayout()
         top.addWidget(self.file_box, 1)
+        top.addWidget(self.lookup_btn)
         top.addWidget(self.ghidra_btn)
 
         # Ghidra: notable API -> calling functions, and decompiled C
@@ -96,8 +147,14 @@ class CodePanel(QWidget):
         y_lay.addWidget(self.yara_note)
         y_lay.addWidget(self.yara, 1)
 
+        self.reputation = QPlainTextEdit(readOnly=True)
+        self.reputation.setPlaceholderText(
+            "Not looked up yet. \"Look up fingerprints\" asks VirusTotal and MalwareBazaar "
+            "whether they already know this file (only its hashes are sent).")
+
         self.tabs = QTabWidget()
         self.tab_yara = self.tabs.addTab(yara_tab, "YARA")
+        self.tab_reputation = self.tabs.addTab(self.reputation, "Reputation")
         self.tab_ghidra = self.tabs.addTab(ghidra_tab, "Ghidra")
         self.tab_imports = self.tabs.addTab(self.imports, "Imports")
         self.tab_strings = self.tabs.addTab(strings_tab, "Strings")
@@ -128,6 +185,7 @@ class CodePanel(QWidget):
             w.setVisible(has)
         self.empty.setVisible(not has)
         self.ghidra_btn.setVisible(has)
+        self.lookup_btn.setVisible(has)
         self.ghidra_btn.setEnabled(has and ghidra_available)
         if not ghidra_available:
             self.ghidra_btn.setToolTip("Ghidra was not found: set its folder under "
@@ -145,7 +203,8 @@ class CodePanel(QWidget):
         kind = f"PE{arch}" if f.is_pe else "raw code"
         gone = (" · file deleted, analysis kept" if f.file in self._deleted else "")
         self.summary.setText(f"{kind} · {f.size:,} bytes · {len(f.imports)} imports · "
-                             f"{len(f.strings):,} strings · SHA-256 {f.sha256}{gone}")
+                             f"{len(f.strings):,} strings · SHA-256 {f.sha256}"
+                             + (f" · imphash {f.imphash}" if f.imphash else "") + gone)
         self.ghidra_btn.setEnabled(self._ghidra_available and f.file not in self._deleted)
 
         self.ghidra_btn.setText("Re-run Ghidra" if g.get("ok") else "Analyze with Ghidra")
@@ -196,6 +255,13 @@ class CodePanel(QWidget):
         else:
             self.yara_note.setText("No YARA rule matched this file.")
         self.tabs.setTabText(self.tab_yara, f"YARA ({len(matches)})" if matches else "YARA")
+
+        rep = reputation_text(f)
+        self.reputation.setPlainText(rep)
+        known = bool(rep) and any(((f.lookups or {}).get(k) or {}).get("found") for k in
+                                  ("virustotal", "malwarebazaar", "malwarebazaar_imphash"))
+        self.tabs.setTabText(self.tab_reputation, "Reputation (known)" if known
+                             else "Reputation")
 
         self.imports.clear()
         self.imports.addItems(f.imports[:MAX_LIST])

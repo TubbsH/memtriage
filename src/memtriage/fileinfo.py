@@ -40,6 +40,8 @@ class FileAnalysis:
     strings: list[str] = field(default_factory=list)
     ghidra: dict | None = None
     yara: dict | None = None   # {"fingerprint": rules hash, "matches": [...]}
+    imphash: str | None = None  # import-table hash: survives being loaded into memory
+    lookups: dict | None = None  # fingerprint lookups (memtriage.lookup), opt-in
     analyzed_at: str | None = None
 
     @property
@@ -65,15 +67,21 @@ def extract_strings(data: bytes, limit: int = MAX_STRINGS) -> list[str]:
 
 def pe_info(data: bytes) -> tuple[bool, str | None, list[str]]:
     """(is a PE, architecture, imports). Tolerates the damage memory dumps often have."""
+    is_pe, arch, imports, _ = pe_details(data)
+    return is_pe, arch, imports
+
+
+def pe_details(data: bytes) -> tuple[bool, str | None, list[str], str | None]:
+    """(is a PE, architecture, imports, imphash)."""
     if data[:2] != b"MZ":
-        return False, None, []
+        return False, None, [], None
     try:
         import pefile
         pe = pefile.PE(data=data, fast_load=True)
         pe.parse_data_directories(
             directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_IMPORT"]])
     except Exception:  # noqa: BLE001 (any parse failure just means "no PE facts")
-        return False, None, []
+        return False, None, [], None
     arch = {0x14C: "x86", 0x8664: "x64"}.get(pe.FILE_HEADER.Machine)
     imports = []
     for entry in getattr(pe, "DIRECTORY_ENTRY_IMPORT", []):
@@ -82,7 +90,11 @@ def pe_info(data: bytes) -> tuple[bool, str | None, list[str]]:
             name = (imp.name.decode("ascii", "replace") if imp.name
                     else f"ordinal_{imp.ordinal}")
             imports.append(f"{dll}!{name}")
-    return True, arch, imports
+    try:
+        imphash = pe.get_imphash() or None
+    except Exception:  # noqa: BLE001
+        imphash = None
+    return True, arch, imports, imphash
 
 
 def analysis_path(case_root: Path, file_rel: str) -> Path:
@@ -91,10 +103,11 @@ def analysis_path(case_root: Path, file_rel: str) -> Path:
 
 def analyze_bytes(data: bytes, file_rel: str, pid: int, process: str, kind: str
                   ) -> FileAnalysis:
-    is_pe, arch, imports = pe_info(data)
+    is_pe, arch, imports, imphash = pe_details(data)
     return FileAnalysis(
         file=file_rel, pid=pid, process=process, kind=kind, size=len(data),
         sha256=hashlib.sha256(data).hexdigest(), is_pe=is_pe, arch=arch, imports=imports,
+        imphash=imphash,
         strings=extract_strings(data),
         analyzed_at=datetime.now(UTC).isoformat(timespec="seconds"))
 
@@ -154,6 +167,7 @@ def analyze_case_files(case_root: Path, snapshot, pids=None, ruleset=None
                     old = json.loads(previous.read_text(encoding="utf-8"))
                     if old.get("sha256") == fa.sha256:
                         fa.ghidra = old.get("ghidra")
+                        fa.lookups = old.get("lookups")
                 except (ValueError, OSError):
                     pass
             save(case_root, fa)

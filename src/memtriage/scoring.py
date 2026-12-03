@@ -566,6 +566,45 @@ def _yara_match(proc, snap, cfg):
                 "strings": entry["strings"][:10], "weight_override": weight})
 
 
+@rule("reputation", requires=("lookups",))
+def _reputation(proc, snap, cfg):
+    """Opt-in fingerprint lookups (memtriage.lookup) that came back with a verdict."""
+    generic = {h.lower() for h in cfg.get("generic_imphashes") or ()}
+    for fa in snap.files_for(proc.pid):
+        lk = fa.lookups or {}
+        label = _file_label(fa)
+        vt = lk.get("virustotal") or {}
+        if vt.get("found") and vt.get("malicious", 0) > 0:
+            bad = int(vt["malicious"])
+            strong = bad >= int(cfg.get("vt_malicious_min", 5))
+            name = f" ({vt['label']})" if vt.get("label") else ""
+            yield ((f"VirusTotal: {bad}/{vt.get('engines', '?')} engines flag {label}{name}"),
+                   {"provider": "virustotal", "file": fa.file, "sha256": fa.sha256,
+                    "malicious": bad, "label": vt.get("label"), "link": vt.get("link"),
+                    "weight_override": int(cfg.get("vt_weight" if strong else
+                                                   "vt_low_weight", 0))})
+        mb = lk.get("malwarebazaar") or {}
+        if mb.get("found"):
+            sig = f" ({mb['signature']})" if mb.get("signature") else ""
+            yield ((f"MalwareBazaar has {label} as a known malware sample{sig}"),
+                   {"provider": "malwarebazaar", "file": fa.file, "sha256": fa.sha256,
+                    "signature": mb.get("signature"), "tags": mb.get("tags"),
+                    "link": mb.get("link"),
+                    "weight_override": int(cfg.get("mb_hash_weight", 0))})
+        imp = lk.get("malwarebazaar_imphash") or {}
+        if (imp.get("found") and fa.imphash and fa.imphash.lower() not in generic
+                and imp.get("signatures")):
+            family, count = max(imp["signatures"].items(), key=lambda kv: kv[1])
+            total = int(imp.get("samples") or 0)
+            if total and count / total >= float(cfg.get("imphash_family_share", 0.5)):
+                yield ((f"{label} imports exactly what {count} known {family} sample"
+                        f"{'s' if count != 1 else ''} import (imphash {fa.imphash})"),
+                       {"provider": "malwarebazaar", "file": fa.file, "imphash": fa.imphash,
+                        "family": family, "samples": total, "family_samples": count,
+                        "link": imp.get("link"),
+                        "weight_override": int(cfg.get("mb_imphash_weight", 0))})
+
+
 # --- handles, services, autostart --------------------------------------------------------
 
 def _strip_namespace(name: str) -> str:
@@ -773,6 +812,11 @@ class ScoreResult:
                 "system": [f.to_dict(self.config) for f in self.system]}
 
 
+# Inputs that only exist when the user opts in (fingerprint lookups send hashes to
+# outside services). Never running them is a choice, not a gap worth reporting.
+OPT_IN_INPUTS = {"lookups"}
+
+
 def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
     config = config or load_config()
     rule_cfgs = config.get("rules") or {}
@@ -783,6 +827,8 @@ def score_snapshot(snap: Snapshot, config: dict | None = None) -> ScoreResult:
         if not cfg.get("enabled", True):
             continue
         missing = [p for p in r.requires if not snap.plugin_ok.get(p, False)]
+        if missing and all(p in OPT_IN_INPUTS and p not in snap.plugin_ok for p in missing):
+            continue  # an opt-in step nobody asked for isn't "unchecked evidence"
         if missing:
             skipped[rule_id] = missing  # can't tell "clean" from "unchecked": say so
             continue

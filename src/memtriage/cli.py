@@ -356,6 +356,92 @@ def cmd_files(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_lookup(args: argparse.Namespace) -> int:
+    from memtriage.lookup import keys_from_env
+    from memtriage.pipeline import analyze_files, lookup_files
+
+    loaded = _load_or_exit(args.case)
+    keys = keys_from_env()
+    if args.vt_key:
+        keys["virustotal"] = args.vt_key
+    if args.mb_key:
+        keys["malwarebazaar"] = args.mb_key
+    if args.no_vt:
+        keys.pop("virustotal", None)
+    if args.no_mb:
+        keys.pop("malwarebazaar", None)
+    if not keys:
+        print("error: no API keys. Fingerprint lookups need a free key from VirusTotal "
+              "(VT_API_KEY) and/or abuse.ch MalwareBazaar (MALWAREBAZAAR_API_KEY).",
+              file=sys.stderr)
+        return 2
+    pids = set(args.pid) if args.pid else None
+    files = [f for f in loaded.snapshot.files if pids is None or f.pid in pids]
+    if not files:
+        analyze_files(loaded.root, sorted(pids) if pids else None, config=loaded.config)
+        loaded = load_case(loaded.root, loaded.config)
+        files = [f for f in loaded.snapshot.files if pids is None or f.pid in pids]
+    if not files:
+        print("No extracted files to look up. Extract some first: memtriage extract CASE "
+              "--pid PID", file=sys.stderr)
+        return 1
+    hashes = {f.sha256 for f in files}
+    imphashes = {f.imphash for f in files if f.imphash}
+    names = {"virustotal": "VirusTotal", "malwarebazaar": "MalwareBazaar"}
+    print(f"Will send {len(hashes)} SHA-256 fingerprint(s)"
+          + (f" and {len(imphashes)} import hash(es)" if imphashes and
+             "malwarebazaar" in keys else "")
+          + f" to {' and '.join(names[k] for k in sorted(keys))}. No file contents are sent.")
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("error: pass --yes to confirm when not running interactively",
+                  file=sys.stderr)
+            return 2
+        if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+            print("Nothing sent.")
+            return 1
+
+    def progress(done, total, what):
+        print(f"  [{done}/{total}] {what}", flush=True)
+
+    run = lookup_files(loaded.root, keys, sorted(pids) if pids else None,
+                       on_progress=progress)
+    print(f"Sent {run.queried} lookup(s) for {run.files} file(s).")
+    for provider, why in run.stopped.items():
+        print(f"  {names.get(provider, provider)} stopped: {why}", file=sys.stderr)
+    for err in run.errors[:5]:
+        print(f"  error: {err}", file=sys.stderr)
+    loaded = load_case(loaded.root, loaded.config)
+    _print_lookups(loaded.snapshot.files if pids is None else
+                   [f for f in loaded.snapshot.files if f.pid in pids])
+    _print_scores(loaded, args.top)
+    return 0
+
+
+def _print_lookups(files) -> None:
+    for f in files:
+        lk = f.lookups or {}
+        parts = []
+        vt = lk.get("virustotal") or {}
+        if vt.get("found"):
+            parts.append(f"VirusTotal {vt.get('malicious', 0)}/{vt.get('engines', '?')}"
+                         + (f" {vt['label']}" if vt.get("label") else ""))
+        elif "found" in vt:
+            parts.append("VirusTotal: unknown")
+        mb = lk.get("malwarebazaar") or {}
+        if mb.get("found"):
+            parts.append(f"MalwareBazaar: {mb.get('signature') or 'known sample'}")
+        elif "found" in mb:
+            parts.append("MalwareBazaar: unknown")
+        imp = lk.get("malwarebazaar_imphash") or {}
+        if imp.get("found"):
+            fams = ", ".join(f"{k} x{v}" for k, v in (imp.get("signatures") or {}).items())
+            parts.append(f"imphash: {imp.get('samples')} sample(s)"
+                         + (f" ({fams})" if fams else ""))
+        if parts:
+            print(f"  {f.pid:>6} {f.file.rsplit('/', 1)[-1]}: {'; '.join(parts)}")
+
+
 def cmd_default_config(_args: argparse.Namespace) -> int:
     sys.stdout.write(default_config_text())
     return 0
@@ -497,6 +583,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ghidra-dir", help="Ghidra install folder (default: auto-detect)")
     p.add_argument("--top", type=int, default=10, help="flagged processes to print")
     p.set_defaults(func=cmd_files)
+
+    p = sub.add_parser(
+        "lookup", help="look up extracted files' fingerprints on VirusTotal / MalwareBazaar",
+        description="Send the SHA-256 (and, for MalwareBazaar, the import hash) of each "
+                    "extracted file to threat-intelligence services and re-score. Only "
+                    "fingerprints are sent, never file contents. Needs free API keys: "
+                    "VT_API_KEY and/or MALWAREBAZAAR_API_KEY (environment variables are "
+                    "safer than --vt-key/--mb-key, which other programs can see).")
+    p.add_argument("case", help="case folder")
+    p.add_argument("--pid", type=int, action="append", help="only this process (repeatable)")
+    p.add_argument("--vt-key", help="VirusTotal API key (default: $VT_API_KEY)")
+    p.add_argument("--mb-key", help="MalwareBazaar API key (default: $MALWAREBAZAAR_API_KEY)")
+    p.add_argument("--no-vt", action="store_true", help="skip VirusTotal")
+    p.add_argument("--no-mb", action="store_true", help="skip MalwareBazaar")
+    p.add_argument("--yes", action="store_true", help="don't ask before sending")
+    p.add_argument("--top", type=int, default=10, help="flagged processes to print")
+    p.set_defaults(func=cmd_lookup)
 
     p = sub.add_parser("default-config", help="print the default scoring.yaml to customize")
     p.set_defaults(func=cmd_default_config)

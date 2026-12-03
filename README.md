@@ -122,6 +122,10 @@ Both only touch files in your case folder, never the original computer.
   download a community rule set such as [YARA Forge](https://yarahq.github.io/) and set
   it under **Tools → YARA rules folder…** to have known malware families named
   automatically.
+- **Fingerprint lookups (threat intelligence):** click **Look up fingerprints** in the
+  Code tab to ask VirusTotal and MalwareBazaar whether they already know a file. Only its
+  hashes are sent, never the file, and you need free API keys first (**Tools →
+  Fingerprint lookup keys…**).
 
 ### Safety habits
 
@@ -239,6 +243,7 @@ memtriage parse case/                     # re-parse saved plugin output
 memtriage extract case/ --pid 4242       # extract more process executables from the image
 memtriage files case/ --ghidra            # analyze extracted files; --ghidra adds Ghidra
 memtriage files case/ --yara D:\rules      # re-scan with your own YARA rules too
+memtriage lookup case/ --pid 4242         # hash lookups on VirusTotal / MalwareBazaar (opt-in)
 memtriage quarantine case/                # defang extracted files of high+ processes
 memtriage quarantine case/ --pid 4242     #   ...or of chosen processes; --list to list
 memtriage restore case/ --all             # turn quarantined files back into raw files
@@ -298,6 +303,7 @@ silently treated as clean.
 | `lsass_access` | 35 | Holds a handle to lsass.exe that can read its memory (credential theft), unless it's a Windows component that legitimately does |
 | `autostart_entry` | 20-25 | Its program, or its user-writable folder, is in a Run/RunOnce key |
 | `suspicious_service` | 30 | Runs as a service from a user-writable folder, or the service launches a shell |
+| `reputation` | 15-40 each | Opt-in lookups: VirusTotal engines flag an extracted file (40 at 5+ engines), MalwareBazaar knows its SHA-256 (40), or its import hash matches known samples of one family (25) |
 
 **System findings.** Some evidence doesn't belong to one running process: a Run/RunOnce
 value or a service that starts a program from a user-writable folder or launches a shell,
@@ -401,6 +407,47 @@ On the WannaCry image, the starter rules identify all three WannaCry binaries (t
 matches 19 strings, including the zip password `WNcry@2ol7`) and flag the renamed Tor
 client; on MemLabs Lab 1 they match nothing.
 
+## Fingerprint lookups (VirusTotal, MalwareBazaar)
+
+YARA recognizes malware you have rules for; a lookup asks whether anyone has already seen
+the file. `memtriage lookup` (or **Look up fingerprints** in the app's Code tab, or Tools →
+Look up fingerprints of critical and high processes…) sends each extracted file's
+fingerprints to:
+
+- **VirusTotal**: the exact SHA-256. Answers how many antivirus engines call it malicious
+  and the family label.
+- **MalwareBazaar** (abuse.ch): the exact SHA-256 (it only holds malware, so a hit is
+  strong), plus the **import hash** (imphash) of programs.
+
+Why the imphash matters: a program dumped from memory almost never has the same SHA-256 as
+the file on disk, because Windows rearranges it when it loads it. On the WannaCry image the
+dropper's file hash is `ed01ebfb…` but its memory dump hashes to `33e3fd8b…`, which no
+service has. Its import table survives loading, so the imphash can still match known
+samples of the family. memtriage only counts an imphash match when most matching samples
+share one family and the imphash isn't a generic one (every .NET program has the same
+imphash), because a common import table proves nothing.
+
+Lookups are **opt-in and send only hashes**, never file contents; the services see the
+hashes and your IP address. The app asks before sending and lists what will go. Both
+services need a free API key:
+
+| Service | Get a key | Set it |
+|---|---|---|
+| VirusTotal | sign up at virustotal.com, then your profile → API key | `VT_API_KEY` or Tools → Fingerprint lookup keys… |
+| MalwareBazaar | sign in at auth.abuse.ch, then generate an Auth-Key | `MALWAREBAZAAR_API_KEY` or the same dialog |
+
+```
+$env:VT_API_KEY = "..."; $env:MALWAREBAZAAR_API_KEY = "..."
+memtriage lookup case/                 # all extracted files; asks first (--yes to skip)
+memtriage lookup case/ --pid 3812 --no-vt
+```
+
+VirusTotal's free tier allows 4 lookups a minute, so memtriage paces itself; each distinct
+fingerprint is sent once. A rejected key or rate limit stops that service only. Results
+are saved with each file's analysis, shown in **Code → Reputation** and the case report,
+and scored by the `reputation` rule. Never running lookups doesn't count as missing
+evidence; a lookup run that failed does (*not checked*).
+
 ## Tested on real images
 
 **[MemLabs Lab 1](https://github.com/teambi0s/MemLabs)** (Windows 7 SP1 x64, 1 GB, an
@@ -485,6 +532,7 @@ windowed app ran Volatility through the bundled runner with no console window.
 - [x] Opt-in quarantine and executable extraction
 - [x] Standalone Windows build (PyInstaller) and release workflow
 - [x] Optional Ghidra (PyGhidra) stage for extracted files
+- [x] Fingerprint lookups (VirusTotal, MalwareBazaar, imphash)
 
 ## License
 
